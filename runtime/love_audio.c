@@ -1,0 +1,229 @@
+/* love.audio: decoders (WAV, OGG), a software mixer, and the Lua-facing natives. */
+#include "lr.h"
+#include <ctype.h>
+#include "love_audio.h"
+#define STB_VORBIS_NO_PUSHDATA_API
+#include "stb_vorbis_impl.h"
+
+typedef struct Source {
+  Sound *snd;
+  float vol, pitch;
+  int loop, state;
+  double pos;
+} Source;
+
+enum { S_STOPPED, S_PLAYING, S_PAUSED };
+
+static Source *active[256];
+static int nactive;
+static float master = 1.0f;
+static int audio_ok;
+
+/* ---------- decoding ---------- */
+
+static Sound *sound_from_pcm(int16_t *pcm, int frames, int rate) {
+  Sound *s = malloc(sizeof *s);
+  s->pcm = pcm; s->frames = frames; s->rate = rate;
+  return s;
+}
+
+static int16_t *to_stereo16(const float *data, int frames, int channels) {
+  int16_t *out = malloc((size_t)frames * 2 * sizeof(int16_t));
+  for (int i = 0; i < frames; i++) {
+    float l = data[i * channels], r = channels > 1 ? data[i * channels + 1] : l;
+    l = l > 1 ? 1 : l < -1 ? -1 : l;
+    r = r > 1 ? 1 : r < -1 ? -1 : r;
+    out[2 * i] = (int16_t)(l * 32767); out[2 * i + 1] = (int16_t)(r * 32767);
+  }
+  return out;
+}
+
+static uint32_t rd32(const unsigned char *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint32_t rd16(const unsigned char *p) { return p[0] | (p[1] << 8); }
+
+static Sound *decode_wav(const unsigned char *d, size_t len) {
+  int fmt = 0, ch = 0, rate = 0, bits = 0;
+  const unsigned char *data = NULL;
+  size_t dlen = 0;
+  for (size_t p = 12; p + 8 <= len;) {
+    uint32_t size = rd32(d + p + 4);
+    if (memcmp(d + p, "fmt ", 4) == 0 && p + 24 <= len) {
+      fmt = (int)rd16(d + p + 8); ch = (int)rd16(d + p + 10); rate = (int)rd32(d + p + 12); bits = (int)rd16(d + p + 22);
+    } else if (memcmp(d + p, "data", 4) == 0) {
+      data = d + p + 8;
+      dlen = size > len - p - 8 ? len - p - 8 : size;
+      break;
+    }
+    p += 8 + size + (size & 1);
+  }
+  if (!data || ch < 1 || (fmt != 1 && fmt != 3 && fmt != 0xFFFE)) return NULL;
+  int bytes = bits / 8, frames = (int)(dlen / (size_t)(bytes * ch));
+  float *tmp = malloc((size_t)frames * (size_t)ch * sizeof(float));
+  for (int i = 0; i < frames * ch; i++) {
+    const unsigned char *s = data + (size_t)i * (size_t)bytes;
+    float v;
+    if (bits == 8) v = (s[0] - 128) / 128.0f;
+    else if (bits == 16) v = (int16_t)rd16(s) / 32768.0f;
+    else if (bits == 24) v = (int)((s[0] << 8 | s[1] << 16 | (uint32_t)s[2] << 24)) / 2147483648.0f;
+    else if (fmt == 3) { uint32_t u = rd32(s); memcpy(&v, &u, 4); }
+    else v = (int32_t)rd32(s) / 2147483648.0f;
+    tmp[i] = v;
+  }
+  int16_t *pcm = to_stereo16(tmp, frames, ch);
+  free(tmp);
+  return sound_from_pcm(pcm, frames, rate);
+}
+
+static Sound *decode_ogg(const char *path) {
+  int ch, rate;
+  short *out;
+  int frames = stb_vorbis_decode_filename(path, &ch, &rate, &out);
+  if (frames <= 0) return NULL;
+  int16_t *pcm = malloc((size_t)frames * 2 * sizeof(int16_t));
+  for (int i = 0; i < frames; i++) {
+    pcm[2 * i] = out[i * ch];
+    pcm[2 * i + 1] = ch > 1 ? out[i * ch + 1] : out[i * ch];
+  }
+  free(out);
+  return sound_from_pcm(pcm, frames, rate);
+}
+
+static Sound *load_file(const char *path) {
+  FILE *fp = fopen(path, "rb");
+  if (!fp) return NULL;
+  fseek(fp, 0, SEEK_END);
+  long len = ftell(fp);
+  fseek(fp, 0, SEEK_SET);
+  unsigned char *buf = malloc((size_t)len + 1);
+  size_t got = fread(buf, 1, (size_t)len, fp);
+  fclose(fp);
+  Sound *s = NULL;
+  if (got > 12 && memcmp(buf, "RIFF", 4) == 0) s = decode_wav(buf, got);
+  else if (got > 4 && memcmp(buf, "OggS", 4) == 0) s = decode_ogg(path);
+  free(buf);
+  return s;
+}
+
+/* ---------- mixer ---------- */
+
+void audio_mix(int16_t *out, int frames) {
+  static float acc[4096 * 2];
+  if (frames > 4096) frames = 4096;
+  memset(acc, 0, (size_t)frames * 2 * sizeof(float));
+  for (int n = 0; n < nactive; n++) {
+    Source *s = active[n];
+    Sound *snd = s->snd;
+    double step = s->pitch * snd->rate / (double)AUDIO_RATE;
+    float vol = s->vol * master * (1.0f / 32768.0f);
+    for (int i = 0; i < frames && s->state == S_PLAYING; i++) {
+      int i0 = (int)s->pos, i1 = i0 + 1;
+      if (i1 >= snd->frames) i1 = s->loop ? 0 : i0;
+      float f = (float)(s->pos - i0);
+      const int16_t *a = &snd->pcm[2 * i0], *b = &snd->pcm[2 * i1];
+      acc[2 * i] += (a[0] + (b[0] - a[0]) * f) * vol;
+      acc[2 * i + 1] += (a[1] + (b[1] - a[1]) * f) * vol;
+      s->pos += step;
+      if (s->pos >= snd->frames) {
+        if (s->loop) s->pos -= snd->frames;
+        else { s->state = S_STOPPED; s->pos = 0; }
+      }
+    }
+  }
+  int w = 0;
+  for (int n = 0; n < nactive; n++) if (active[n]->state == S_PLAYING) active[w++] = active[n];
+  nactive = w;
+  for (int i = 0; i < frames * 2; i++) {
+    float v = acc[i] * 32767.0f;
+    out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+  }
+}
+
+static void activate(Source *s) {
+  for (int i = 0; i < nactive; i++) if (active[i] == s) return;
+  if (nactive < 256) active[nactive++] = s;
+}
+
+/* ---------- natives ---------- */
+
+static Source *src_arg(Value *a, int32_t n) { return (Source *)(intptr_t)lr_checkint(a, n, 0, "source"); }
+
+NATIVE(au_load) {
+  Sound *s = load_file(lr_checkstr(a, n, 0, "newSource")->data);
+  if (!s) return ret1(nil_v());
+  return ret1(int_v((int64_t)(intptr_t)s));
+}
+
+NATIVE(au_sdnew) {
+  int frames = (int)lr_checkint(a, n, 0, "newSoundData"), rate = (int)lr_optint(a, n, 1, 44100, "newSoundData");
+  int16_t *pcm = calloc((size_t)frames * 2, sizeof(int16_t));
+  return ret1(int_v((int64_t)(intptr_t)sound_from_pcm(pcm, frames, rate)));
+}
+
+NATIVE(au_sdset) {
+  Sound *s = (Sound *)(intptr_t)lr_checkint(a, n, 0, "setSample");
+  int64_t i = lr_checkint(a, n, 1, "setSample");
+  double v = lr_checknum(a, n, 2, "setSample");
+  if (i < 0 || i >= s->frames) lr_error("Attempt to set out-of-range sample!");
+  v = v > 1 ? 1 : v < -1 ? -1 : v;
+  s->pcm[2 * i] = s->pcm[2 * i + 1] = (int16_t)(v * 32767);
+  return 0;
+}
+
+NATIVE(au_sdinfo) {
+  Sound *s = (Sound *)(intptr_t)lr_checkint(a, n, 0, "sound");
+  return ret2(NUMI(s->frames), NUMI(s->rate));
+}
+
+NATIVE(au_srcnew) {
+  Source *s = calloc(1, sizeof *s);
+  s->snd = (Sound *)(intptr_t)lr_checkint(a, n, 0, "newSource");
+  s->vol = 1; s->pitch = 1;
+  return ret1(int_v((int64_t)(intptr_t)s));
+}
+
+NATIVE(au_play) {
+  Source *s = src_arg(a, n);
+  audio_lock();
+  if (s->state == S_STOPPED) s->pos = 0;
+  s->state = S_PLAYING;
+  activate(s);
+  audio_unlock();
+  return 0;
+}
+
+NATIVE(au_pause) { Source *s = src_arg(a, n); audio_lock(); if (s->state == S_PLAYING) s->state = S_PAUSED; audio_unlock(); return 0; }
+NATIVE(au_stop) { Source *s = src_arg(a, n); audio_lock(); s->state = S_STOPPED; s->pos = 0; audio_unlock(); return 0; }
+NATIVE(au_setvol) { src_arg(a, n)->vol = (float)lr_checknum(a, n, 1, "setVolume"); return 0; }
+NATIVE(au_setpitch) { src_arg(a, n)->pitch = (float)lr_checknum(a, n, 1, "setPitch"); return 0; }
+NATIVE(au_setloop) { src_arg(a, n)->loop = truthy_v(arg_at(a, n, 1)); return 0; }
+NATIVE(au_state) { return ret1(NUMI(src_arg(a, n)->state)); }
+NATIVE(au_tell) { Source *s = src_arg(a, n); return ret1(flt_v(s->pos / s->snd->rate)); }
+NATIVE(au_seek) { Source *s = src_arg(a, n); s->pos = lr_checknum(a, n, 1, "seek") * s->snd->rate; return 0; }
+NATIVE(au_stopall) {
+  audio_lock();
+  for (int i = 0; i < nactive; i++) { active[i]->state = S_STOPPED; active[i]->pos = 0; }
+  nactive = 0;
+  audio_unlock();
+  return 0;
+}
+NATIVE(au_master) { master = (float)lr_checknum(a, n, 0, "setVolume"); return 0; }
+NATIVE(au_getmaster) { return ret1(flt_v(master)); }
+
+void open_love_audio(Table *love) {
+  Table *t = table_new(0, 24);
+  Value v = tab_v(t);
+  table_setstr(love, str_cstr("audio"), &v);
+  lib_register(t, "_load", au_load); lib_register(t, "_sdnew", au_sdnew);
+  lib_register(t, "_sdset", au_sdset); lib_register(t, "_sdinfo", au_sdinfo);
+  lib_register(t, "_srcnew", au_srcnew); lib_register(t, "_play", au_play);
+  lib_register(t, "_pause", au_pause); lib_register(t, "_stop", au_stop);
+  lib_register(t, "_setvol", au_setvol); lib_register(t, "_setpitch", au_setpitch);
+  lib_register(t, "_setloop", au_setloop); lib_register(t, "_state", au_state);
+  lib_register(t, "_tell", au_tell); lib_register(t, "_seek", au_seek);
+  lib_register(t, "_stopall", au_stopall);
+  lib_register(t, "setVolume", au_master); lib_register(t, "getVolume", au_getmaster);
+}
+
+void audio_init(void) { audio_ok = aplat_open(AUDIO_RATE); }
+void audio_frame(void) { if (audio_ok) aplat_pump(); }
+void audio_shutdown(void) { if (audio_ok) aplat_close(); }

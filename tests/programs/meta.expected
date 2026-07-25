@@ -1,0 +1,11 @@
+(4,6)	true	2	10	true	true	false
+5	(1,2)(3,4)	(-1,-2)
+hi zed	bye zed
+10	zzz?	true
+false
+7
+boom
+false
+false	handled: bad
+false	assert msg
+nil	function	table	string	number

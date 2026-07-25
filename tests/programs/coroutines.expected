@@ -1,0 +1,30 @@
+suspended
+start	1	2
+true	3
+suspended
+got	10
+true	20
+got2	x	y
+true	done	99
+dead
+false	cannot resume dead coroutine
+55
+24
+true	item1	suspended
+true	item2	suspended
+true	item3	suspended
+true	end	dead
+false	oops
+dead
+false	table	5
+outer sees inner:	dead
+true	2
+false	2
+true	in pcall
+true	pcall result: false after yield
+true	finished
+false	cannot resume dead coroutine
+false	wrapped fail
+false	attempt to yield from outside a coroutine
+382500
+thread	thread:

@@ -1,0 +1,217 @@
+open Frontend
+
+let version = "0.9"
+let no_infer = ref false
+let total_lines = ref 0
+
+let usage =
+  "luacomp - Lua to native compiler (OCaml + LLVM)\n\n\
+   usage:\n\
+  \  luacomp build <main.lua> [-o out] [-O0|-O1|-O2|-O3] [--lua 5.1|5.4] [--love|--no-love]\n\
+  \                           [--gui] [--target triple] [--keep-ir] [--no-infer]\n\
+  \                           [--plain] [--verbose]\n\
+  \  luacomp emit-ir <main.lua> [--lua 5.1|5.4]\n\
+  \  luacomp doctor        check the toolchain and show the cache\n\
+  \  luacomp clean-cache   delete cached runtime objects\n"
+
+let read_file path = In_channel.with_open_bin path In_channel.input_all
+
+let die_at path line msg =
+  Ui.abort ();
+  Printf.eprintf "luacomp: %s:%d: %s\n" path (line land 0xFFFFF) msg;
+  exit 1
+
+let die msg = Ui.abort (); prerr_endline ("luacomp: " ^ msg); exit 1
+
+(* ---------- loading and compiling Lua ---------- *)
+
+let module_candidates dir name =
+  let rel = String.concat Filename.dir_sep (String.split_on_char '.' name) in
+  [ Filename.concat dir (rel ^ ".lua"); Filename.concat (Filename.concat dir rel) "init.lua" ]
+
+let load_program ~love path =
+  let ids = ref 0 and fids = ref 0 in
+  let names = ref [] in
+  let parse_src ?display fid file src =
+    let name = match display with Some d -> d | None -> file in
+    let file_id = List.length !names in
+    names := !names @ [ name ];
+    total_lines := !total_lines + List.length (String.split_on_char '\n' src);
+    try
+      let chunk, next_id, next_fid =
+        Parser.parse ~fid ~next_id:!ids ~next_fid:!fids (Lexer.tokenize ~file_id src)
+      in
+      ids := next_id;
+      fids := next_fid;
+      chunk
+    with Lexer.Error (m, l) | Parser.Error (m, l) -> die_at file l m
+  in
+  let dir = Filename.dirname path in
+  let relative file =
+    let n = String.length dir + 1 in
+    let r =
+      if dir <> "." && String.length file > n && String.sub file 0 n = dir ^ Filename.dir_sep
+      then String.sub file n (String.length file - n) else file
+    in
+    let r = if String.length r > 2 && String.sub r 0 2 = "./" then String.sub r 2 (String.length r - 2) else r in
+    String.concat "/" (String.split_on_char '\\' r)
+  in
+  let parse_file fid file =
+    let src = try read_file file with Sys_error e -> die e in
+    let display = if fid = 0 then Filename.basename file else relative file in
+    parse_src ~display fid file src
+  in
+  let main = parse_file 0 path in
+  let seen = Hashtbl.create 8 and mods = ref [] in
+  let rec visit chunk =
+    List.iter
+      (fun name ->
+         if not (Hashtbl.mem seen name) then begin
+           Hashtbl.add seen name ();
+           match List.find_opt Sys.file_exists (module_candidates dir name) with
+           | None -> ()
+           | Some file ->
+             incr fids;
+             let m = parse_file !fids file in
+             mods := (name, m) :: !mods;
+             visit m
+         end)
+      (Walk.requires chunk)
+  in
+  visit main;
+  if love then begin
+    incr fids;
+    mods := ("__love_prelude", parse_src !fids "love_prelude.lua" Runtime_src.prelude) :: !mods;
+    let conf = Filename.concat dir "conf.lua" in
+    if Sys.file_exists conf && not (Hashtbl.mem seen "conf") then begin
+      incr fids;
+      mods := ("conf", parse_file !fids conf) :: !mods
+    end
+  end;
+  (main, List.rev !mods, Array.of_list !names)
+
+let analysis_summary (info : Infer.info) =
+  let typed = Hashtbl.fold (fun _ t n -> if Infer.is_num_ty t then n + 1 else n) info.Infer.tys 0 in
+  let fns = Hashtbl.fold (fun fid _ n -> if Infer.sig_of_fid info fid <> None then n + 1 else n) info.Infer.by_fid 0 in
+  Printf.sprintf "%d numeric locals, %d numeric functions" typed fns
+
+let compile_to_ir ~love path =
+  Ui.begin_ "parse" path;
+  let main, mods, files = load_program ~love path in
+  Ui.finish ~detail:(Printf.sprintf "%d files, %d lines" (Array.length files) !total_lines) ();
+  try
+    Ui.begin_ "analyze" "resolving names, inferring types";
+    let chunks = main :: List.map snd mods in
+    let info = Resolve.run chunks in
+    let infer = Infer.run chunks info ~lua51:!Lexer.lua51 ~enabled:(not !no_infer) in
+    Ui.finish ~detail:(analysis_summary infer) ();
+    Ui.begin_ "codegen" "emitting LLVM IR";
+    let ir = Backend.Codegen.compile main mods info infer ~love ~files in
+    Ui.finish ~detail:(Printf.sprintf "%s of LLVM IR" (Ui.fmt_size (String.length ir))) ();
+    ir
+  with
+  | Resolve.Error (m, l) -> die_at path l m
+  | Failure m -> die (path ^ ": " ^ m)
+
+(* ---------- commands ---------- *)
+
+let contains s sub =
+  let n = String.length s and m = String.length sub in
+  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
+  go 0
+
+let is_32bit triple =
+  match String.index_opt triple '-' with
+  | Some i -> List.mem (String.sub triple 0 i) [ "i686"; "i586"; "i386"; "x86" ]
+  | None -> false
+
+let to_64bit triple =
+  let i = String.index triple '-' in
+  "x86_64" ^ String.sub triple i (String.length triple - i)
+
+let cc_words () =
+  match Sys.getenv_opt "CC" with
+  | Some c when String.trim c <> "" -> List.filter (( <> ) "") (String.split_on_char ' ' c)
+  | _ -> [ "clang" ]
+
+let resolve_target cc requested =
+  match requested with
+  | Some t -> t
+  | None when Sys.win32 ->
+    let host = Build.capture cc [ "-dumpmachine" ] in
+    if host = "" || not (String.contains host '-') then
+      die "clang not found. Install LLVM (see README), then open a new terminal.";
+    if is_32bit host then to_64bit host else host
+  | None -> ""
+
+let build args =
+  let file = ref None and out = ref None and opt = ref "-O2" and keep = ref false
+  and target = ref None and love_flag = ref None and lua_set = ref false and gui = ref false
+  and plain = ref false and verbose = ref false in
+  let rec parse = function
+    | "-o" :: o :: rest -> out := Some o; parse rest
+    | "--target" :: t :: rest -> target := Some t; parse rest
+    | "--lua" :: v :: rest -> Lexer.lua51 := (v = "5.1"); lua_set := true; parse rest
+    | "--love" :: rest -> love_flag := Some true; parse rest
+    | "--no-love" :: rest -> love_flag := Some false; parse rest
+    | "--gui" :: rest -> gui := true; parse rest
+    | "--no-infer" :: rest -> no_infer := true; parse rest
+    | "--plain" :: rest -> plain := true; parse rest
+    | "--verbose" :: rest -> verbose := true; parse rest
+    | ("-O0" | "-O1" | "-O2" | "-O3" as o) :: rest -> opt := o; parse rest
+    | "--keep-ir" :: rest -> keep := true; parse rest
+    | f :: rest when !file = None -> file := Some f; parse rest
+    | [] -> ()
+    | _ -> prerr_string usage; exit 2
+  in
+  parse args;
+  let file = match !file with Some f -> f | None -> prerr_string usage; exit 2 in
+  Ui.init ~plain:!plain;
+  let t0 = Ui.now () in
+  let main_src = try read_file file with Sys_error e -> die e in
+  let love = match !love_flag with Some b -> b | None -> contains main_src "love." in
+  if love && not !lua_set then Lexer.lua51 := true;
+  let cc = cc_words () in
+  let target = resolve_target cc !target in
+  if target <> "" && is_32bit target then die "32-bit targets are not supported. Use an x86_64 target.";
+  let win = target <> "" && (contains target "windows" || contains target "mingw") in
+  let out = match !out with Some o -> o | None -> Filename.remove_extension (Filename.basename file) in
+  let out = if win && not (Filename.check_suffix out ".exe") then out ^ ".exe" else out in
+  Ui.banner
+    (Printf.sprintf "%s %s %s" (Filename.basename file) (Ui.glyph_arrow ()) out)
+    (String.concat (" " ^ Ui.dot () ^ " ")
+       ([ (if !Lexer.lua51 then "Lua 5.1" else "Lua 5.4") ]
+        @ (if love then [ "LÖVE runtime" ] else [])
+        @ [ (if target = "" then "native" else target); !opt ]));
+  let ir = compile_to_ir ~love file in
+  let cfg =
+    { Build.cc; opt = !opt; target; win; mingw = contains target "mingw"; love;
+      lua51 = !Lexer.lua51; gui = !gui; verbose = !verbose }
+  in
+  (match Build.native_build cfg ~ir ~out ~keep:!keep with
+   | Ok () ->
+     let size = try (Unix.stat out).Unix.st_size with _ -> 0 in
+     Ui.summary ~out ~size ~seconds:(Ui.now () -. t0);
+     Ui.shutdown ()
+   | Error text ->
+     Ui.fail "build" text;
+     exit 1)
+
+let () =
+  match List.tl (Array.to_list Sys.argv) with
+  | "emit-ir" :: file :: rest ->
+    Lexer.lua51 := List.mem "5.1" rest;
+    print_string (compile_to_ir ~love:false file)
+  | "build" :: rest -> build rest
+  | [ "doctor" ] ->
+    Ui.init ~plain:false;
+    Printf.printf "\n %s doctor\n\n" (Ui.bold (Ui.cyan "luacomp"));
+    Build.doctor (cc_words ());
+    print_newline ();
+    Ui.shutdown ()
+  | [ "clean-cache" ] ->
+    let root = Build.cache_root () in
+    let size = Build.dir_size root in
+    Build.rm_rf root;
+    Printf.printf "removed %s (%s)\n" root (Ui.fmt_size size)
+  | _ -> prerr_string usage; exit 2

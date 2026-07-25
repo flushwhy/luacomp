@@ -1,0 +1,7 @@
+local gen = coroutine.wrap(function() for i = 1, 3 do coroutine.yield(i * 1.5) end end)
+print(gen(), gen(), gen())
+local co = coroutine.create(function(x) local y = coroutine.yield(x + 1) return y * 2 end)
+print(coroutine.resume(co, 1))
+print(coroutine.resume(co, 21))
+print(coroutine.status(co), coroutine.resume(co))
+print(coroutine.running())

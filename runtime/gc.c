@@ -1,0 +1,178 @@
+#include "lr.h"
+
+typedef struct GCHdr {
+  struct GCHdr *next;
+  uint16_t kind;
+  uint16_t mark;
+  uint32_t size;
+} GCHdr;
+
+#define HDR(p) ((GCHdr *)(p) - 1)
+
+static GCHdr *all_objs;
+static void **set;
+static size_t set_cap, set_n;
+static int64_t bytes, live_ext, threshold = 8 << 20;
+static void *gc_probe;
+static Value *roots[64];
+static int nroots;
+static void **mstack;
+static size_t msp, mcap;
+int gc_stopped = 1;
+
+static size_t hash_ptr(void *p) {
+  uint64_t x = (uint64_t)(uintptr_t)p;
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  return (size_t)x;
+}
+
+static void set_insert(void *p);
+
+static void set_grow(size_t ncap) {
+  void **old = set;
+  size_t ocap = set_cap;
+  set = calloc(ncap, sizeof(void *));
+  set_cap = ncap;
+  set_n = 0;
+  for (size_t i = 0; i < ocap; i++) if (old[i]) set_insert(old[i]);
+  free(old);
+}
+
+static void set_insert(void *p) {
+  if ((set_n + 1) * 2 > set_cap) set_grow(set_cap ? set_cap * 2 : 4096);
+  size_t i = hash_ptr(p) & (set_cap - 1);
+  while (set[i]) i = (i + 1) & (set_cap - 1);
+  set[i] = p;
+  set_n++;
+}
+
+static int set_has(void *p) {
+  if (!set_cap) return 0;
+  size_t i = hash_ptr(p) & (set_cap - 1);
+  while (set[i]) {
+    if (set[i] == p) return 1;
+    i = (i + 1) & (set_cap - 1);
+  }
+  return 0;
+}
+
+void gc_init(void *base) {
+  lr_co_main.base = base;
+  lr_co_main.started = 1;
+  lr_co_main.status = CO_RUNNING;
+  gc_stopped = 0;
+}
+void gc_root(Value *v) { roots[nroots++] = v; }
+void gc_account(int64_t d) { bytes += d; }
+int64_t gc_bytes(void) { return bytes; }
+
+void *gc_alloc(size_t size, int kind) {
+  if (!gc_stopped && bytes > threshold) gc_collect();
+  GCHdr *h = calloc(1, sizeof(GCHdr) + size);
+  if (!h) { fputs("lua: not enough memory\n", stderr); exit(1); }
+  h->kind = (uint16_t)kind;
+  h->size = (uint32_t)size;
+  h->next = all_objs;
+  all_objs = h;
+  void *p = h + 1;
+  set_insert(p);
+  bytes += (int64_t)(sizeof(GCHdr) + size);
+  return p;
+}
+
+static void mark_ptr(void *p) {
+  if (!p || !set_has(p)) return;
+  GCHdr *h = HDR(p);
+  if (h->mark) return;
+  h->mark = 1;
+  if (msp == mcap) {
+    mcap = mcap ? mcap * 2 : 1024;
+    mstack = realloc(mstack, mcap * sizeof(void *));
+  }
+  mstack[msp++] = p;
+}
+
+static void mark_val(const Value *v) { if (v->tag >= T_STR) mark_ptr(v->v.p); }
+
+static void scan_range(void *lo, void *hi) {
+  char *q = (char *)((uintptr_t)lo & ~(uintptr_t)7);
+  for (; q + sizeof(void *) <= (char *)hi; q += sizeof(void *)) mark_ptr(*(void **)q);
+}
+
+static void mark_table(Table *t) {
+  for (int64_t i = 0; i < t->alen; i++) mark_val(&t->arr[i]);
+  for (int64_t i = 0; i < t->nsize; i++) {
+    if (t->nodes[i].key.tag == T_NIL) continue;
+    mark_val(&t->nodes[i].key);
+    mark_val(&t->nodes[i].val);
+  }
+  mark_ptr(t->meta);
+  live_ext += t->acap * (int64_t)sizeof(Value) + t->nsize * (int64_t)sizeof(Node);
+}
+
+static void drain(void) {
+  while (msp) {
+    void *p = mstack[--msp];
+    switch (HDR(p)->kind) {
+      case K_TABLE: mark_table(p); break;
+      case K_BOX: mark_val(p); break;
+      case K_CO: lr_co_mark(p, gc_probe, scan_range); break;
+      case K_CLOSURE: {
+        Closure *c = p;
+        for (int64_t i = 0; i < c->nup; i++) mark_ptr(c->up[i]);
+        break;
+      }
+    }
+  }
+}
+
+static __attribute__((noinline)) void mark_all(void) {
+  volatile char probe = 0;
+  mark_ptr(lr_G);
+  mark_ptr(lr_strlib);
+  for (int i = 0; i < nroots; i++) mark_val(roots[i]);
+  for (int32_t i = 0; i < lr_Rcap; i++) mark_val(&lr_R[i]);
+  mark_val(&lr_errval);
+  gc_probe = (void *)&probe;
+  lr_co_mark(&lr_co_main, gc_probe, scan_range);
+  for (Coroutine *c = lr_co_current; c; c = c->resumer) mark_ptr(c);
+  drain();
+}
+
+static void free_obj(GCHdr *h) {
+  if (h->kind == K_CO) lr_co_free((Coroutine *)(h + 1));
+  if (h->kind == K_TABLE) {
+    Table *t = (Table *)(h + 1);
+    free(t->arr);
+    free(t->nodes);
+  }
+  free(h);
+}
+
+void gc_collect(void) {
+  if (gc_stopped) return;
+  jmp_buf regs;
+  setjmp(regs);
+  live_ext = 0;
+  mark_all();
+  GCHdr **pp = &all_objs;
+  int64_t live = 0;
+  size_t count = 0;
+  while (*pp) {
+    GCHdr *h = *pp;
+    if (h->mark) { h->mark = 0; live += (int64_t)(sizeof(GCHdr) + h->size); count++; pp = &h->next; }
+    else { *pp = h->next; free_obj(h); }
+  }
+  size_t cap = 4096;
+  while (cap < count * 4) cap *= 2;
+  free(set);
+  set = calloc(cap, sizeof(void *));
+  set_cap = cap;
+  set_n = 0;
+  for (GCHdr *h = all_objs; h; h = h->next) set_insert(h + 1);
+  bytes = live + live_ext;
+  threshold = bytes * 2 > (8 << 20) ? bytes * 2 : (8 << 20);
+  (void)regs;
+}

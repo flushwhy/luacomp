@@ -1,0 +1,23 @@
+errors.lua:4: attempt to index a nil value (field 'x')
+errors.lua:5: attempt to index a nil value (field 'items')
+errors.lua:6: attempt to index a nil value (local 'a')
+errors.lua:7: attempt to call a nil value (global 'undefinedFunction')
+errors.lua:8: attempt to call a nil value (field 'method')
+errors.lua:9: attempt to call a nil value (method 'missing')
+errors.lua:10: attempt to perform arithmetic on a nil value
+errors.lua:11: attempt to concatenate a table value
+errors.lua:12: attempt to get length of a nil value
+errors.lua:13: attempt to perform arithmetic on a table value
+errors.lua:14: attempt to compare number with string
+errors.lua:15: attempt to compare two table values
+errors.lua:16: custom message
+no position
+errors.lua:18: assert message
+errors.lua:19: assertion failed!
+errors.lua:20: attempt to index a nil value (field 'a')
+errors.lua:21: bad argument #1 to 'floor' (number expected, got string)
+errors.lua:22: bad 'for' limit (number expected, got string)
+errors.lua:23: bad argument #1 to 'rep' (string expected, got no value)
+errors.lua:24: bad argument #1 to 'setmetatable' (table expected, got number)
+nil
+false	direct

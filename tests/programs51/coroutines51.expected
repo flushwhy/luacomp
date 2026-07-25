@@ -1,0 +1,5 @@
+1.5	3	4.5
+true	2
+true	42
+dead	false	cannot resume dead coroutine
+nil

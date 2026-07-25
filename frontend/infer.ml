@@ -1,0 +1,188 @@
+open Ast
+
+type ty = TBot | TInt | TFlt | TAny
+
+type info = {
+  tys : (int, ty) Hashtbl.t;
+  boxed : (int, unit) Hashtbl.t;
+  lua51 : bool;
+  off : bool;
+  ret : (int, ty) Hashtbl.t;
+  escaped : (int, unit) Hashtbl.t;
+  sfuncs : (int, func) Hashtbl.t;
+  by_fid : (int, int) Hashtbl.t;
+}
+
+let join a b =
+  match (a, b) with
+  | TBot, x | x, TBot -> x
+  | x, y when x = y -> x
+  | _ -> TAny
+
+let is_multi = function Call _ | MethCall _ | Vararg -> true | _ -> false
+
+let local_ty info id =
+  if info.off || Hashtbl.mem info.boxed id then TAny
+  else Option.value (Hashtbl.find_opt info.tys id) ~default:TBot
+
+let arith op a b =
+  match (a, b) with
+  | TBot, _ | _, TBot -> TBot
+  | TAny, _ | _, TAny -> TAny
+  | TInt, TInt ->
+    (match op with Add | Sub | Mul | IDiv | Mod -> TInt | Div | Pow -> TFlt | _ -> TAny)
+  | _ -> (match op with Add | Sub | Mul | Div | Pow | IDiv | Mod -> TFlt | _ -> TAny)
+
+let is_num_ty = function TInt | TFlt -> true | _ -> false
+
+let call_ty info id args ~ret =
+  match Hashtbl.find_opt info.sfuncs id with
+  | Some fn
+    when (not (Hashtbl.mem info.escaped id)) && (not fn.vararg)
+         && List.length args = List.length fn.params
+         && not (List.exists is_multi args)
+         && List.for_all
+              (fun (d : decl) ->
+                 match local_ty info d.did with TBot | TInt | TFlt -> true | TAny -> false)
+              fn.params ->
+    ret fn.fid
+  | _ -> TAny
+
+let rec type_of info e =
+  if info.off then TAny
+  else
+    match e with
+    | Call (Var { res = RStatic id; _ }, args, _) ->
+      call_ty info id args ~ret:(fun fid -> Option.value (Hashtbl.find_opt info.ret fid) ~default:TBot)
+    | Int _ -> TInt
+    | Float _ -> TFlt
+    | Var { res = RLocal id; _ } -> local_ty info id
+    | Paren e -> type_of info e
+    | Un (Neg, a, _) -> (match type_of info a with (TBot | TInt | TFlt) as t -> t | _ -> TAny)
+    | Bin ((Add | Sub | Mul | Div | Pow | IDiv | Mod) as op, a, b, _) ->
+      arith op (type_of info a) (type_of info b)
+    | _ -> TAny
+
+let loop_ty info start step =
+  let ta = type_of info start in
+  let tc = match step with Some e -> type_of info e | None -> if info.lua51 then TFlt else TInt in
+  match (ta, tc) with
+  | TBot, _ | _, TBot -> TBot
+  | TInt, TInt -> TInt
+  | (TInt | TFlt), (TInt | TFlt) -> TFlt
+  | _ -> TAny
+
+let rec always_returns = function
+  | [] -> false
+  | stmts ->
+    (match List.nth stmts (List.length stmts - 1) with
+     | Return _ -> true
+     | If (clauses, Some els) -> List.for_all (fun (_, b) -> always_returns b) clauses && always_returns els
+     | Do b -> always_returns b
+     | _ -> false)
+
+let sig_of_fid info fid =
+  match Hashtbl.find_opt info.by_fid fid with
+  | None -> None
+  | Some id when info.off || Hashtbl.mem info.escaped id -> None
+  | Some id ->
+    let fn = Hashtbl.find info.sfuncs id in
+    let ptys = List.map (fun (d : decl) -> local_ty info d.did) fn.params in
+    let rty = Option.value (Hashtbl.find_opt info.ret fid) ~default:TAny in
+    if (not fn.vararg) && List.for_all is_num_ty ptys && is_num_ty rty then Some (ptys, rty) else None
+
+let run (chunks : func list) (res : Resolve.info) ~lua51 ~enabled : info =
+  let by_fid = Hashtbl.create 16 in
+  Hashtbl.iter (fun id fid -> Hashtbl.replace by_fid fid id) res.Resolve.statics;
+  let info =
+    { tys = Hashtbl.create 64; boxed = res.Resolve.boxed; lua51; off = not enabled;
+      ret = Hashtbl.create 16; escaped = Hashtbl.create 16; sfuncs = res.Resolve.sfuncs; by_fid }
+  in
+  let cur_fid = ref 0 in
+  let changed = ref false in
+  let set id ty =
+    let old = Option.value (Hashtbl.find_opt info.tys id) ~default:TBot in
+    let nw = join old ty in
+    if nw <> old then (Hashtbl.replace info.tys id nw; changed := true)
+  in
+  let set_ret fid ty =
+    let old = Option.value (Hashtbl.find_opt info.ret fid) ~default:TBot in
+    let nw = join old ty in
+    if nw <> old then (Hashtbl.replace info.ret fid nw; changed := true)
+  in
+  let escape id =
+    if not (Hashtbl.mem info.escaped id) then (Hashtbl.replace info.escaped id (); changed := true);
+    match Hashtbl.find_opt info.sfuncs id with
+    | Some fn -> List.iter (fun (d : decl) -> set d.did TAny) fn.params
+    | None -> ()
+  in
+  let value_ty es i =
+    let n = List.length es in
+    if i < n && not (i = n - 1 && is_multi (List.nth es i)) then type_of info (List.nth es i) else TAny
+  in
+  let rec expr = function
+    | Call (Var { res = RStatic id; _ }, args, _) ->
+      (match Hashtbl.find_opt info.sfuncs id with
+       | Some fn ->
+         if List.length args <> List.length fn.params || List.exists is_multi args then escape id
+         else List.iter2 (fun (d : decl) a -> set d.did (type_of info a)) fn.params args
+       | None -> ());
+      List.iter expr args
+    | Var { res = RStatic id; _ } -> escape id
+    | Func f -> func f
+    | Index (o, k, _) -> expr o; expr k
+    | Call (f, args, _) -> expr f; List.iter expr args
+    | MethCall (o, _, args, _) -> expr o; List.iter expr args
+    | Paren e | Un (_, e, _) -> expr e
+    | Bin (_, a, b, _) -> expr a; expr b
+    | Table fields -> List.iter (function Pos e -> expr e | Named (k, v) -> expr k; expr v) fields
+    | _ -> ()
+  and func f =
+    let is_static = Hashtbl.mem by_fid f.fid in
+    if not is_static then List.iter (fun (d : decl) -> set d.did TAny) f.params;
+    let saved = !cur_fid in
+    cur_fid := f.fid;
+    block f.body;
+    if is_static && not (always_returns f.body) then set_ret f.fid TAny;
+    cur_fid := saved
+  and block b = List.iter stmt b
+  and stmt = function
+    | Local (ds, es, _) ->
+      List.iter expr es;
+      List.iteri (fun i (d : decl) -> set d.did (value_ty es i)) ds
+    | Assign (ts, es, _) ->
+      List.iter expr ts;
+      List.iter expr es;
+      List.iteri
+        (fun i t -> match t with Var { res = RLocal id; _ } -> set id (value_ty es i) | _ -> ())
+        ts
+    | CallStmt e -> expr e
+    | If (cl, els) -> List.iter (fun (c, b) -> expr c; block b) cl; Option.iter block els
+    | While (c, b) -> expr c; block b
+    | Repeat (b, c) -> block b; expr c
+    | NumFor (d, a, b, c, body, _) ->
+      expr a; expr b; Option.iter expr c;
+      set d.did (loop_ty info a c);
+      block body
+    | GenFor (ds, es, body, _) ->
+      List.iter expr es;
+      List.iter (fun (d : decl) -> set d.did TAny) ds;
+      block body
+    | Return (es, _) ->
+      List.iter expr es;
+      if Hashtbl.mem by_fid !cur_fid then
+        set_ret !cur_fid (match es with [ e ] when not (is_multi e) -> type_of info e | _ -> TAny)
+    | Break -> ()
+    | Do b -> block b
+    | LocalFunc (d, f) -> set d.did TAny; func f
+  in
+  if not info.off then begin
+    changed := true;
+    while !changed do
+      changed := false;
+      List.iter func chunks
+    done;
+    Hashtbl.filter_map_inplace (fun _ t -> Some (if t = TBot then TAny else t)) info.tys;
+    Hashtbl.filter_map_inplace (fun _ t -> Some (if t = TBot then TAny else t)) info.ret
+  end;
+  info
