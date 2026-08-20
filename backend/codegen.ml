@@ -64,79 +64,79 @@ let header love =
   if love then Buffer.add_string b "declare void @lr_love_boot()\n";
   Buffer.contents b
 
-let register_files fs =
+let register_files fn_state =
   Array.iteri
-    (fun i name -> ins fs "call void @lr_register_file(i32 %d, ptr %s)" i (c_string fs.ms "file:" name))
-    fs.ms.files
+    (fun i name -> ins fn_state "call void @lr_register_file(i32 %d, ptr %s)" i (c_string fn_state.module_state "file:" name))
+    fn_state.module_state.files
 
-let register_modules fs =
+let register_modules fn_state =
   List.iter
     (fun (name, (mf : func)) ->
-       Queue.add mf fs.ms.queue;
-       ins fs "call void @lr_register_module(ptr %s, ptr %s)" (key_const fs.ms name) (func_const fs.ms mf.fid))
-    fs.ms.modules
+       Queue.add mf fn_state.module_state.queue;
+       ins fn_state "call void @lr_register_module(ptr %s, ptr %s)" (key_const fn_state.module_state name) (func_const fn_state.module_state mf.fid))
+    fn_state.module_state.modules
 
-let entry_code fs (f : func) =
+let entry_code fn_state (f : func) =
   List.iteri
     (fun i (d : decl) ->
-       if typed_local fs d.did then begin
-         let tmp = new_slot fs in
-         ins fs "call void @lr_arg(ptr %s, ptr %%args, i32 %%nargs, i32 %d)" tmp i;
-         store_typed fs d.did (payload_load fs (local_ty fs d.did) tmp)
+       if typed_local fn_state d.did then begin
+         let tmp = new_slot fn_state in
+         ins fn_state "call void @lr_arg(ptr %s, ptr %%args, i32 %%nargs, i32 %d)" tmp i;
+         store_typed fn_state d.did (payload_load fn_state (local_ty fn_state d.did) tmp)
        end else
-         ins fs "call void @lr_arg(ptr %s, ptr %%args, i32 %%nargs, i32 %d)" (new_local fs d.did) i)
+         ins fn_state "call void @lr_arg(ptr %s, ptr %%args, i32 %%nargs, i32 %d)" (new_local fn_state d.did) i)
     f.params;
   if f.vararg then begin
     let np = List.length f.params in
-    ins fs "%%va = getelementptr inbounds %%V, ptr %%args, i64 %d" np;
-    ins fs "%%vd = sub i32 %%nargs, %d" np;
-    ins fs "%%vc = icmp sgt i32 %%vd, 0";
-    ins fs "%%nva = select i1 %%vc, i32 %%vd, i32 0"
+    ins fn_state "%%va = getelementptr inbounds %%V, ptr %%args, i64 %d" np;
+    ins fn_state "%%vd = sub i32 %%nargs, %d" np;
+    ins fn_state "%%vc = icmp sgt i32 %%vd, 0";
+    ins fn_state "%%nva = select i1 %%vc, i32 %%vd, i32 0"
   end;
   if f.fid = 0 then begin
-    register_files fs;
-    register_modules fs;
-    if fs.ms.love then ins fs "call void @lr_love_boot()"
+    register_files fn_state;
+    register_modules fn_state;
+    if fn_state.module_state.love then ins fn_state "call void @lr_love_boot()"
   end
 
-let new_fs ms f =
-  { ms; fn = f; body = Buffer.create 1024; allocas = Buffer.create 256;
+let new_fs module_state f =
+  { module_state; fn = f; body = Buffer.create 1024; allocas = Buffer.create 256;
     declared = Hashtbl.create 8; tmp = 0; terminated = false; breaks = []; ret_ty = None }
 
-let gen_typed_function ms (f : func) ptys rty =
-  let fs = new_fs ms f in
-  fs.ret_ty <- Some rty;
+let gen_typed_function module_state (f : func) param_types return_type =
+  let fn_state = new_fs module_state f in
+  fn_state.ret_ty <- Some return_type;
   List.iteri
     (fun i (d : decl) ->
-       ensure_slot fs d.did;
-       store_typed fs d.did (sprintf "%%a%d" i))
+       ensure_slot fn_state d.did;
+       store_typed fn_state d.did (sprintf "%%a%d" i))
     f.params;
-  Gen.block fs f.body;
-  if not fs.terminated then term fs "unreachable";
-  let params = String.concat ", " (List.mapi (fun i t -> sprintf "%s %%a%d" (llty t) i) ptys) in
-  bprintf ms.funcs "define internal %s %s(%s) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
-    (llty rty) (fname f.fid) params (Buffer.contents fs.allocas) (Buffer.contents fs.body)
+  Gen.block fn_state f.body;
+  if not fn_state.terminated then term fn_state "unreachable";
+  let params = String.concat ", " (List.mapi (fun i t -> sprintf "%s %%a%d" (llty t) i) param_types) in
+  bprintf module_state.funcs "define internal %s %s(%s) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
+    (llty return_type) (fname f.fid) params (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
 
-let gen_function ms (f : func) =
-  match Infer.sig_of_fid ms.infer f.fid with
-  | Some (ptys, rty) -> gen_typed_function ms f ptys rty
+let gen_function module_state (f : func) =
+  match Infer.sig_of_fid module_state.infer f.fid with
+  | Some (param_types, return_type) -> gen_typed_function module_state f param_types return_type
   | None ->
-    let fs = new_fs ms f in
-    entry_code fs f;
-    Gen.block fs f.body;
-    if not fs.terminated then term fs "ret i32 0";
+    let fn_state = new_fs module_state f in
+    entry_code fn_state f;
+    Gen.block fn_state f.body;
+    if not fn_state.terminated then term fn_state "ret i32 0";
     let linkage = if f.fid = 0 then "" else "internal" in
-    bprintf ms.funcs
+    bprintf module_state.funcs
       "define %s i32 %s(ptr %%self, ptr %%args, i32 %%nargs) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
-      linkage (fname f.fid) (Buffer.contents fs.allocas) (Buffer.contents fs.body)
+      linkage (fname f.fid) (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
 
 let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info) (infer : Infer.info) ~(love : bool) ~(files : string array) : string =
-  let ms =
+  let module_state =
     { consts = Buffer.create 1024; funcs = Buffer.create 4096; queue = Queue.create ();
       info; infer; keys = Hashtbl.create 64; fconsts = Hashtbl.create 16; modules; love; files; sites = Hashtbl.create 64; nkey = 0 }
   in
-  gen_function ms chunk;
-  while not (Queue.is_empty ms.queue) do
-    gen_function ms (Queue.pop ms.queue)
+  gen_function module_state chunk;
+  while not (Queue.is_empty module_state.queue) do
+    gen_function module_state (Queue.pop module_state.queue)
   done;
-  String.concat "\n" [ "; generated by luacomp"; header love; Buffer.contents ms.consts; Buffer.contents ms.funcs ]
+  String.concat "\n" [ "; generated by luacomp"; header love; Buffer.contents module_state.consts; Buffer.contents module_state.funcs ]

@@ -116,9 +116,9 @@ let run (chunks : func list) (res : Resolve.info) ~lua51 ~enabled : info =
     | Some fn -> List.iter (fun (d : decl) -> set d.did TAny) fn.params
     | None -> ()
   in
-  let value_ty es i =
-    let n = List.length es in
-    if i < n && not (i = n - 1 && is_multi (List.nth es i)) then type_of info (List.nth es i) else TAny
+  let value_ty exprs i =
+    let n = List.length exprs in
+    if i < n && not (i = n - 1 && is_multi (List.nth exprs i)) then type_of info (List.nth exprs i) else TAny
   in
   let rec expr = function
     | Call (Var { res = RStatic id; _ }, args, _) ->
@@ -129,33 +129,33 @@ let run (chunks : func list) (res : Resolve.info) ~lua51 ~enabled : info =
        | None -> ());
       List.iter expr args
     | Var { res = RStatic id; _ } -> escape id
-    | Func f -> func f
+    | Func current_func -> func current_func
     | Index (o, k, _) -> expr o; expr k
-    | Call (f, args, _) -> expr f; List.iter expr args
+    | Call (current_func, args, _) -> expr current_func; List.iter expr args
     | MethCall (o, _, args, _) -> expr o; List.iter expr args
     | Paren e | Un (_, e, _) -> expr e
     | Bin (_, a, b, _) -> expr a; expr b
     | Table fields -> List.iter (function Pos e -> expr e | Named (k, v) -> expr k; expr v) fields
     | _ -> ()
-  and func f =
-    let is_static = Hashtbl.mem by_fid f.fid in
-    if not is_static then List.iter (fun (d : decl) -> set d.did TAny) f.params;
+  and func current_func =
+    let is_static = Hashtbl.mem by_fid current_func.fid in
+    if not is_static then List.iter (fun (d : decl) -> set d.did TAny) current_func.params;
     let saved = !cur_fid in
-    cur_fid := f.fid;
-    block f.body;
-    if is_static && not (always_returns f.body) then set_ret f.fid TAny;
+    cur_fid := current_func.fid;
+    block current_func.body;
+    if is_static && not (always_returns current_func.body) then set_ret current_func.fid TAny;
     cur_fid := saved
   and block b = List.iter stmt b
   and stmt = function
-    | Local (ds, es, _) ->
-      List.iter expr es;
-      List.iteri (fun i (d : decl) -> set d.did (value_ty es i)) ds
-    | Assign (ts, es, _) ->
-      List.iter expr ts;
-      List.iter expr es;
+    | Local (decls, exprs, _) ->
+      List.iter expr exprs;
+      List.iteri (fun i (d : decl) -> set d.did (value_ty exprs i)) decls
+    | Assign (targets, exprs, _) ->
+      List.iter expr targets;
+      List.iter expr exprs;
       List.iteri
-        (fun i t -> match t with Var { res = RLocal id; _ } -> set id (value_ty es i) | _ -> ())
-        ts
+        (fun i t -> match t with Var { res = RLocal id; _ } -> set id (value_ty exprs i) | _ -> ())
+        targets
     | CallStmt e -> expr e
     | If (cl, els) -> List.iter (fun (c, b) -> expr c; block b) cl; Option.iter block els
     | While (c, b) -> expr c; block b
@@ -164,17 +164,17 @@ let run (chunks : func list) (res : Resolve.info) ~lua51 ~enabled : info =
       expr a; expr b; Option.iter expr c;
       set d.did (loop_ty info a c);
       block body
-    | GenFor (ds, es, body, _) ->
-      List.iter expr es;
-      List.iter (fun (d : decl) -> set d.did TAny) ds;
+    | GenFor (decls, exprs, body, _) ->
+      List.iter expr exprs;
+      List.iter (fun (d : decl) -> set d.did TAny) decls;
       block body
-    | Return (es, _) ->
-      List.iter expr es;
+    | Return (exprs, _) ->
+      List.iter expr exprs;
       if Hashtbl.mem by_fid !cur_fid then
-        set_ret !cur_fid (match es with [ e ] when not (is_multi e) -> type_of info e | _ -> TAny)
+        set_ret !cur_fid (match exprs with [ e ] when not (is_multi e) -> type_of info e | _ -> TAny)
     | Break -> ()
     | Do b -> block b
-    | LocalFunc (d, f) -> set d.did TAny; func f
+    | LocalFunc (d, current_func) -> set d.did TAny; func current_func
   in
   if not info.off then begin
     changed := true;

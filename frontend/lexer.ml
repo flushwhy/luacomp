@@ -28,12 +28,12 @@ let as_number = function
   | t -> t
 
 let tokenize ?(file_id = 0) (src : string) : t array =
-  let n = String.length src in
+  let source_length = String.length src in
   let line = ref 1 in
   let out = ref [] in
-  let push tok l = out := { tok; line = l lor (file_id lsl 20) } :: !out in
+  let push tok token_line = out := { tok; line = token_line lor (file_id lsl 20) } :: !out in
   let fail msg = raise (Error (msg, !line)) in
-  let peek i = if i < n then src.[i] else '\000' in
+  let peek i = if i < source_length then src.[i] else '\000' in
   (* "[==[" at i -> Some level *)
   let long_level i =
     if peek i <> '[' then None
@@ -50,7 +50,7 @@ let tokenize ?(file_id = 0) (src : string) : t array =
     let start = if peek start = '\r' && peek (start + 1) = '\n' then start + 2
       else if peek start = '\n' then start + 1 else start in
     let rec find j =
-      if j + cl > n then fail "unfinished long string"
+      if j + cl > source_length then fail "unfinished long string"
       else if String.sub src j cl = close then j
       else find (j + 1)
     in
@@ -58,14 +58,14 @@ let tokenize ?(file_id = 0) (src : string) : t array =
     for k = i to e do if src.[k] = '\n' then incr line done;
     (String.sub src start (e - start), e + cl)
   in
-  let read_string i q =
+  let read_string i quote =
     let b = Buffer.create 16 in
     let j = ref (i + 1) in
     let fin = ref false in
     while not !fin do
-      if !j >= n then fail "unfinished string";
+      if !j >= source_length then fail "unfinished string";
       let c = src.[!j] in
-      if c = q then (incr j; fin := true)
+      if c = quote then (incr j; fin := true)
       else if c = '\n' then fail "unfinished string"
       else if c = '\\' then begin
         let e = peek (!j + 1) in
@@ -86,7 +86,7 @@ let tokenize ?(file_id = 0) (src : string) : t array =
           Buffer.add_char b (Char.chr (int_of_string ("0x" ^ String.sub src !j 2)));
           j := !j + 2
         | 'z' ->
-          while !j < n && (match src.[!j] with ' ' | '\t' | '\n' | '\r' -> true | _ -> false) do
+          while !j < source_length && (match src.[!j] with ' ' | '\t' | '\n' | '\r' -> true | _ -> false) do
             if src.[!j] = '\n' then incr line;
             incr j
           done
@@ -136,7 +136,7 @@ let tokenize ?(file_id = 0) (src : string) : t array =
     end
   in
   let rec go i =
-    if i >= n then ()
+    if i >= source_length then ()
     else
       let c = src.[i] in
       match c with
@@ -147,30 +147,30 @@ let tokenize ?(file_id = 0) (src : string) : t array =
          | Some lv -> let (_, j) = read_long (i + 2) lv in go j
          | None ->
            let j = ref (i + 2) in
-           while !j < n && src.[!j] <> '\n' do incr j done;
+           while !j < source_length && src.[!j] <> '\n' do incr j done;
            go !j)
       | c when is_alpha c ->
         let j = ref i in
         while is_alpha (peek !j) || is_digit (peek !j) do incr j done;
-        let w = String.sub src i (!j - i) in
-        push (if List.mem w keywords then Kw w else Name w) !line;
+        let word = String.sub src i (!j - i) in
+        push (if List.mem word keywords then Kw word else Name word) !line;
         go !j
       | c when is_digit c || (c = '.' && is_digit (peek (i + 1))) ->
-        let l = !line in
+        let token_line = !line in
         let (tok, j) = read_number i in
-        push (as_number tok) l; go j
+        push (as_number tok) token_line; go j
       | '"' | '\'' ->
-        let l = !line in
+        let token_line = !line in
         let (s, j) = read_string i c in
-        push (Str s) l; go j
+        push (Str s) token_line; go j
       | '[' when long_level i <> None ->
-        let l = !line in
+        let token_line = !line in
         let lv = match long_level i with Some v -> v | None -> 0 in
         let (s, j) = read_long i lv in
-        push (Str s) l; go j
+        push (Str s) token_line; go j
       | _ ->
-        let three = if i + 2 < n then String.sub src i 3 else "" in
-        let two = if i + 1 < n then String.sub src i 2 else "" in
+        let three = if i + 2 < source_length then String.sub src i 3 else "" in
+        let two = if i + 1 < source_length then String.sub src i 2 else "" in
         if three = "..." then (push (Sym "...") !line; go (i + 3))
         else if List.mem two [ ".."; "//"; "=="; "~="; "<="; ">="; "<<"; ">>"; "::" ]
         then (push (Sym two) !line; go (i + 2))

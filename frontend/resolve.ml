@@ -20,17 +20,17 @@ let run (chunks : func list) : info =
   let refs = ref [] in
   let stack = ref [] in
   let cur () = List.hd !stack in
-  let push_scope () = let c = cur () in c.scopes <- [] :: c.scopes in
-  let pop_scope () = let c = cur () in c.scopes <- List.tl c.scopes in
-  let declare (d : decl) =
-    let c = cur () in
-    Hashtbl.replace owner d.did c.fn.fid;
-    match c.scopes with
-    | s :: rest -> c.scopes <- ((d.dname, d.did) :: s) :: rest
+  let push_scope () = let context = cur () in context.scopes <- [] :: context.scopes in
+  let pop_scope () = let context = cur () in context.scopes <- List.tl context.scopes in
+  let declare (decl_item : decl) =
+    let context = cur () in
+    Hashtbl.replace owner decl_item.did context.fn.fid;
+    match context.scopes with
+    | s :: rest -> context.scopes <- ((decl_item.dname, decl_item.did) :: s) :: rest
     | [] -> assert false
   in
   let lookup name =
-    List.find_map (fun c -> List.find_map (List.assoc_opt name) c.scopes) !stack
+    List.find_map (fun context -> List.find_map (List.assoc_opt name) context.scopes) !stack
   in
   let add_cap fid id =
     let l = Option.value (Hashtbl.find_opt caps fid) ~default:[] in
@@ -38,7 +38,7 @@ let run (chunks : func list) : info =
   in
   let capture_chain id owner_fid =
     let rec go = function
-      | c :: rest when c.fn.fid <> owner_fid -> add_cap c.fn.fid id; go rest
+      | context :: rest when context.fn.fid <> owner_fid -> add_cap context.fn.fid id; go rest
       | _ -> ()
     in
     go !stack
@@ -57,9 +57,9 @@ let run (chunks : func list) : info =
     | Nil | True | False | Int _ | Float _ | Str _ | Vararg -> ()
     | Var r -> resolve_ref r false
     | Index (o, k, _) -> expr o; expr k
-    | Call (f, args, _) -> expr f; List.iter expr args
+    | Call (current_func, args, _) -> expr current_func; List.iter expr args
     | MethCall (o, _, args, _) -> expr o; List.iter expr args
-    | Func f -> func f
+    | Func current_func -> func current_func
     | Paren e -> expr e
     | Bin (_, a, b, _) -> expr a; expr b
     | Un (_, a, _) -> expr a
@@ -69,11 +69,11 @@ let run (chunks : func list) : info =
     | Var r -> resolve_ref r true
     | Index (o, k, _) -> expr o; expr k
     | _ -> ()
-  and func f =
-    Hashtbl.replace funcs f.fid f;
-    stack := { fn = f; scopes = [ [] ] } :: !stack;
-    List.iter declare f.params;
-    block f.body;
+  and func current_func =
+    Hashtbl.replace funcs current_func.fid current_func;
+    stack := { fn = current_func; scopes = [ [] ] } :: !stack;
+    List.iter declare current_func.params;
+    block current_func.body;
     stack := List.tl !stack
   and block b = List.iter stmt b
   and scoped b = push_scope (); block b; pop_scope ()
@@ -82,20 +82,20 @@ let run (chunks : func list) : info =
     | Assign (ts, es, _) -> List.iter lvalue ts; List.iter expr es
     | CallStmt e -> expr e
     | If (cl, els) ->
-      List.iter (fun (c, b) -> expr c; scoped b) cl;
+      List.iter (fun (context, b) -> expr context; scoped b) cl;
       Option.iter scoped els
-    | While (c, b) -> expr c; scoped b
-    | Repeat (b, c) -> push_scope (); block b; expr c; pop_scope ()
-    | NumFor (d, a, b, c, body, _) ->
-      expr a; expr b; Option.iter expr c;
-      push_scope (); declare d; block body; pop_scope ()
+    | While (context, b) -> expr context; scoped b
+    | Repeat (b, context) -> push_scope (); block b; expr context; pop_scope ()
+    | NumFor (decl_item, a, b, context, body, _) ->
+      expr a; expr b; Option.iter expr context;
+      push_scope (); declare decl_item; block body; pop_scope ()
     | GenFor (ds, es, body, _) ->
       List.iter expr es;
       push_scope (); List.iter declare ds; block body; pop_scope ()
     | Return (es, _) -> List.iter expr es
     | Break -> ()
     | Do b -> scoped b
-    | LocalFunc (d, f) -> declare d; Hashtbl.replace local_fns d.did f; func f
+    | LocalFunc (decl_item, current_func) -> declare decl_item; Hashtbl.replace local_fns decl_item.did current_func; func current_func
   in
   List.iter func chunks;
   let candidates = Hashtbl.create 16 in
@@ -106,9 +106,9 @@ let run (chunks : func list) : info =
     changed := false;
     Hashtbl.iter
       (fun id () ->
-         let f = Hashtbl.find local_fns id in
-         let blocked c = c <> id && not (Hashtbl.mem candidates c) in
-         if List.exists blocked (caps_of f.fid) then begin
+         let current_func = Hashtbl.find local_fns id in
+         let blocked context = context <> id && not (Hashtbl.mem candidates context) in
+         if List.exists blocked (caps_of current_func.fid) then begin
            Hashtbl.remove candidates id;
            changed := true
          end)
@@ -116,10 +116,10 @@ let run (chunks : func list) : info =
   done;
   let boxed = Hashtbl.create 16 in
   Hashtbl.iter
-    (fun _ f ->
-       let ups = List.rev (caps_of f.fid) |> List.filter (fun c -> not (Hashtbl.mem candidates c)) in
-       f.upvals <- Array.of_list ups;
-       List.iter (fun c -> Hashtbl.replace boxed c ()) ups)
+    (fun _ current_func ->
+       let ups = List.rev (caps_of current_func.fid) |> List.filter (fun context -> not (Hashtbl.mem candidates context)) in
+       current_func.upvals <- Array.of_list ups;
+       List.iter (fun context -> Hashtbl.replace boxed context ()) ups)
     funcs;
   let index_of arr id =
     let rec go i = if arr.(i) = id then i else go (i + 1) in

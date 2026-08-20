@@ -10,11 +10,11 @@ type st = {
   mutable vararg : bool list;
 }
 
-let cur s = s.toks.(s.p)
-let peek s = s.toks.(min (s.p + 1) (Array.length s.toks - 1)).Lexer.tok
-let adv s = if s.p < Array.length s.toks - 1 then s.p <- s.p + 1
-let line s = (cur s).Lexer.line
-let tok s = (cur s).Lexer.tok
+let cur state = state.toks.(state.p)
+let peek state = state.toks.(min (state.p + 1) (Array.length state.toks - 1)).Lexer.tok
+let adv state = if state.p < Array.length state.toks - 1 then state.p <- state.p + 1
+let line state = (cur state).Lexer.line
+let tok state = (cur state).Lexer.tok
 
 let show = function
   | Lexer.Int i -> Int64.to_string i
@@ -25,35 +25,35 @@ let show = function
   | Lexer.Sym x -> x
   | Lexer.Eof -> "<eof>"
 
-let fail s msg = raise (Error (msg, line s))
-let near s msg = fail s (Printf.sprintf "%s near '%s'" msg (show (tok s)))
+let fail state msg = raise (Error (msg, line state))
+let near state msg = fail state (Printf.sprintf "%s near '%s'" msg (show (tok state)))
 
-let is_sym s x = match tok s with Lexer.Sym y -> y = x | _ -> false
-let is_kw s x = match tok s with Lexer.Kw y -> y = x | _ -> false
-let accept_sym s x = if is_sym s x then (adv s; true) else false
-let accept_kw s x = if is_kw s x then (adv s; true) else false
-let expect_sym s x = if not (accept_sym s x) then near s (Printf.sprintf "'%s' expected" x)
-let expect_kw s x = if not (accept_kw s x) then near s (Printf.sprintf "'%s' expected" x)
-let expect_name s = match tok s with Lexer.Name n -> adv s; n | _ -> near s "name expected"
+let is_sym state x = match tok state with Lexer.Sym y -> y = x | _ -> false
+let is_kw state x = match tok state with Lexer.Kw y -> y = x | _ -> false
+let accept_sym state x = if is_sym state x then (adv state; true) else false
+let accept_kw state x = if is_kw state x then (adv state; true) else false
+let expect_sym state x = if not (accept_sym state x) then near state (Printf.sprintf "'%s' expected" x)
+let expect_kw state x = if not (accept_kw state x) then near state (Printf.sprintf "'%s' expected" x)
+let expect_name state = match tok state with Lexer.Name n -> adv state; n | _ -> near state "name expected"
 
-let new_decl s name =
-  let id = s.next_id in
-  s.next_id <- id + 1;
+let new_decl state name =
+  let id = state.next_id in
+  state.next_id <- id + 1;
   { dname = name; did = id }
 
 let is_multi = function Call _ | MethCall _ | Vararg -> true | _ -> false
 let var_ref name line = Var { name; line; res = Unresolved }
 
-let need_54 s what =
-  if !Lexer.lua51 then fail s (what ^ " is not available in Lua 5.1")
+let need_54 state what =
+  if !Lexer.lua51 then fail state (what ^ " is not available in Lua 5.1")
 
-let binop s = function
+let binop state = function
   | Lexer.Sym "+" -> Some (Add, 10, 10)
   | Lexer.Sym "-" -> Some (Sub, 10, 10)
   | Lexer.Sym "*" -> Some (Mul, 11, 11)
   | Lexer.Sym "/" -> Some (Div, 11, 11)
   | Lexer.Sym "%" -> Some (Mod, 11, 11)
-  | Lexer.Sym "//" -> need_54 s "'//'"; Some (IDiv, 11, 11)
+  | Lexer.Sym "//" -> need_54 state "'//'"; Some (IDiv, 11, 11)
   | Lexer.Sym "^" -> Some (Pow, 14, 13)
   | Lexer.Sym ".." -> Some (Concat, 9, 8)
   | Lexer.Sym "==" -> Some (Eq, 3, 3)
@@ -62,295 +62,295 @@ let binop s = function
   | Lexer.Sym "<=" -> Some (Le, 3, 3)
   | Lexer.Sym ">" -> Some (Gt, 3, 3)
   | Lexer.Sym ">=" -> Some (Ge, 3, 3)
-  | Lexer.Sym "|" -> need_54 s "bitwise operators"; Some (BOr, 4, 4)
-  | Lexer.Sym "~" -> need_54 s "bitwise operators"; Some (BXor, 5, 5)
-  | Lexer.Sym "&" -> need_54 s "bitwise operators"; Some (BAnd, 6, 6)
-  | Lexer.Sym "<<" -> need_54 s "bitwise operators"; Some (Shl, 7, 7)
-  | Lexer.Sym ">>" -> need_54 s "bitwise operators"; Some (Shr, 7, 7)
+  | Lexer.Sym "|" -> need_54 state "bitwise operators"; Some (BOr, 4, 4)
+  | Lexer.Sym "~" -> need_54 state "bitwise operators"; Some (BXor, 5, 5)
+  | Lexer.Sym "&" -> need_54 state "bitwise operators"; Some (BAnd, 6, 6)
+  | Lexer.Sym "<<" -> need_54 state "bitwise operators"; Some (Shl, 7, 7)
+  | Lexer.Sym ">>" -> need_54 state "bitwise operators"; Some (Shr, 7, 7)
   | Lexer.Kw "and" -> Some (And, 2, 2)
   | Lexer.Kw "or" -> Some (Or, 1, 1)
   | _ -> None
 
 let unary_prio = 12
 
-let rec expr s = subexpr s 0
+let rec expr state = subexpr state 0
 
-and subexpr s limit =
-  let l = line s in
+and subexpr state limit =
+  let l = line state in
   let left =
-    match tok s with
-    | Lexer.Kw "not" -> adv s; Un (Not, subexpr s unary_prio, l)
-    | Lexer.Sym "#" -> adv s; Un (Len, subexpr s unary_prio, l)
-    | Lexer.Sym "~" -> need_54 s "bitwise operators"; adv s; Un (BNot, subexpr s unary_prio, l)
+    match tok state with
+    | Lexer.Kw "not" -> adv state; Un (Not, subexpr state unary_prio, l)
+    | Lexer.Sym "#" -> adv state; Un (Len, subexpr state unary_prio, l)
+    | Lexer.Sym "~" -> need_54 state "bitwise operators"; adv state; Un (BNot, subexpr state unary_prio, l)
     | Lexer.Sym "-" ->
-      adv s;
-      (match subexpr s unary_prio with
+      adv state;
+      (match subexpr state unary_prio with
        | Int n -> Int (Int64.neg n)
        | Float f -> Float (-.f)
        | e -> Un (Neg, e, l))
-    | _ -> simple s
+    | _ -> simple state
   in
-  binloop s limit left
+  binloop state limit left
 
-and binloop s limit left =
-  match binop s (tok s) with
+and binloop state limit left =
+  match binop state (tok state) with
   | Some (op, lp, rp) when lp > limit ->
-    let l = line s in
-    adv s;
-    let right = subexpr s rp in
-    binloop s limit (Bin (op, left, right, l))
+    let l = line state in
+    adv state;
+    let right = subexpr state rp in
+    binloop state limit (Bin (op, left, right, l))
   | _ -> left
 
-and simple s =
-  let l = line s in
-  match tok s with
-  | Lexer.Int i -> adv s; Int i
-  | Lexer.Float f -> adv s; Float f
-  | Lexer.Str x -> adv s; Str x
-  | Lexer.Kw "nil" -> adv s; Nil
-  | Lexer.Kw "true" -> adv s; True
-  | Lexer.Kw "false" -> adv s; False
+and simple state =
+  let l = line state in
+  match tok state with
+  | Lexer.Int i -> adv state; Int i
+  | Lexer.Float f -> adv state; Float f
+  | Lexer.Str x -> adv state; Str x
+  | Lexer.Kw "nil" -> adv state; Nil
+  | Lexer.Kw "true" -> adv state; True
+  | Lexer.Kw "false" -> adv state; False
   | Lexer.Sym "..." ->
-    if not (List.hd s.vararg) then fail s "cannot use '...' outside a vararg function";
-    adv s; Vararg
-  | Lexer.Sym "{" -> table s
-  | Lexer.Kw "function" -> adv s; Func (funcbody s l false)
-  | _ -> suffixed s
+    if not (List.hd state.vararg) then fail state "cannot use '...' outside a vararg function";
+    adv state; Vararg
+  | Lexer.Sym "{" -> table state
+  | Lexer.Kw "function" -> adv state; Func (funcbody state l false)
+  | _ -> suffixed state
 
-and primary s =
-  let l = line s in
-  match tok s with
-  | Lexer.Name n -> adv s; var_ref n l
+and primary state =
+  let l = line state in
+  match tok state with
+  | Lexer.Name n -> adv state; var_ref n l
   | Lexer.Sym "(" ->
-    adv s;
-    let e = expr s in
-    expect_sym s ")";
+    adv state;
+    let e = expr state in
+    expect_sym state ")";
     if is_multi e then Paren e else e
-  | _ -> near s "unexpected symbol"
+  | _ -> near state "unexpected symbol"
 
-and suffixed s =
+and suffixed state =
   let rec go e =
-    let l = line s in
-    match tok s with
-    | Lexer.Sym "." -> adv s; let n = expect_name s in go (Index (e, Str n, l))
-    | Lexer.Sym "[" -> adv s; let k = expr s in expect_sym s "]"; go (Index (e, k, l))
+    let l = line state in
+    match tok state with
+    | Lexer.Sym "." -> adv state; let n = expect_name state in go (Index (e, Str n, l))
+    | Lexer.Sym "[" -> adv state; let k = expr state in expect_sym state "]"; go (Index (e, k, l))
     | Lexer.Sym ":" ->
-      adv s;
-      let n = expect_name s in
-      go (MethCall (e, n, callargs s, l))
-    | Lexer.Sym ("(" | "{") | Lexer.Str _ -> go (Call (e, callargs s, l))
+      adv state;
+      let n = expect_name state in
+      go (MethCall (e, n, callargs state, l))
+    | Lexer.Sym ("(" | "{") | Lexer.Str _ -> go (Call (e, callargs state, l))
     | _ -> e
   in
-  go (primary s)
+  go (primary state)
 
-and callargs s =
-  match tok s with
-  | Lexer.Str x -> adv s; [ Str x ]
-  | Lexer.Sym "{" -> [ table s ]
+and callargs state =
+  match tok state with
+  | Lexer.Str x -> adv state; [ Str x ]
+  | Lexer.Sym "{" -> [ table state ]
   | _ ->
-    expect_sym s "(";
-    let args = if is_sym s ")" then [] else exprlist s in
-    expect_sym s ")";
+    expect_sym state "(";
+    let args = if is_sym state ")" then [] else exprlist state in
+    expect_sym state ")";
     args
 
-and table s =
-  expect_sym s "{";
+and table state =
+  expect_sym state "{";
   let rec fields acc =
-    if is_sym s "}" then List.rev acc
+    if is_sym state "}" then List.rev acc
     else begin
-      let f = field s in
-      if accept_sym s "," || accept_sym s ";" then fields (f :: acc)
+      let f = field state in
+      if accept_sym state "," || accept_sym state ";" then fields (f :: acc)
       else List.rev (f :: acc)
     end
   in
   let fs = fields [] in
-  expect_sym s "}";
+  expect_sym state "}";
   Table fs
 
-and field s =
-  match tok s, peek s with
+and field state =
+  match tok state, peek state with
   | Lexer.Sym "[", _ ->
-    adv s;
-    let k = expr s in
-    expect_sym s "]";
-    expect_sym s "=";
-    Named (k, expr s)
-  | Lexer.Name n, Lexer.Sym "=" -> adv s; adv s; Named (Str n, expr s)
-  | _ -> Pos (expr s)
+    adv state;
+    let k = expr state in
+    expect_sym state "]";
+    expect_sym state "=";
+    Named (k, expr state)
+  | Lexer.Name n, Lexer.Sym "=" -> adv state; adv state; Named (Str n, expr state)
+  | _ -> Pos (expr state)
 
-and exprlist s =
-  let first = expr s in
-  if accept_sym s "," then first :: exprlist s else [ first ]
+and exprlist state =
+  let first = expr state in
+  if accept_sym state "," then first :: exprlist state else [ first ]
 
-and funcbody s l has_self =
-  expect_sym s "(";
-  let params = ref (if has_self then [ new_decl s "self" ] else []) in
+and funcbody state l has_self =
+  expect_sym state "(";
+  let params = ref (if has_self then [ new_decl state "self" ] else []) in
   let is_va = ref false in
-  if not (is_sym s ")") then begin
+  if not (is_sym state ")") then begin
     let rec go () =
-      (match tok s with
-       | Lexer.Name n -> adv s; params := new_decl s n :: !params
-       | Lexer.Sym "..." -> adv s; is_va := true
-       | _ -> near s "parameter name expected");
-      if (not !is_va) && accept_sym s "," then go ()
+      (match tok state with
+       | Lexer.Name n -> adv state; params := new_decl state n :: !params
+       | Lexer.Sym "..." -> adv state; is_va := true
+       | _ -> near state "parameter name expected");
+      if (not !is_va) && accept_sym state "," then go ()
     in
     go ()
   end;
-  expect_sym s ")";
-  s.next_fid <- s.next_fid + 1;
-  let fid = s.next_fid in
-  s.vararg <- !is_va :: s.vararg;
-  let body = block s in
-  expect_kw s "end";
-  s.vararg <- List.tl s.vararg;
+  expect_sym state ")";
+  state.next_fid <- state.next_fid + 1;
+  let fid = state.next_fid in
+  state.vararg <- !is_va :: state.vararg;
+  let body = block state in
+  expect_kw state "end";
+  state.vararg <- List.tl state.vararg;
   { fid; params = List.rev !params; vararg = !is_va; body; fline = l; upvals = [||] }
 
-and block_end s =
-  match tok s with
+and block_end state =
+  match tok state with
   | Lexer.Eof | Lexer.Kw ("end" | "else" | "elseif" | "until") -> true
   | _ -> false
 
-and block s =
+and block state =
   let rec go acc =
-    if block_end s then List.rev acc
-    else if is_kw s "return" then List.rev (retstat s :: acc)
-    else match stat s with Some st -> go (st :: acc) | None -> go acc
+    if block_end state then List.rev acc
+    else if is_kw state "return" then List.rev (retstat state :: acc)
+    else match stat state with Some st -> go (st :: acc) | None -> go acc
   in
   go []
 
-and retstat s =
-  let l = line s in
-  adv s;
-  let es = if block_end s || is_sym s ";" then [] else exprlist s in
-  ignore (accept_sym s ";");
+and retstat state =
+  let l = line state in
+  adv state;
+  let es = if block_end state || is_sym state ";" then [] else exprlist state in
+  ignore (accept_sym state ";");
   Return (es, l)
 
-and stat s =
-  let l = line s in
-  match tok s with
-  | Lexer.Sym ";" -> adv s; None
-  | Lexer.Kw "if" -> Some (ifstat s)
+and stat state =
+  let l = line state in
+  match tok state with
+  | Lexer.Sym ";" -> adv state; None
+  | Lexer.Kw "if" -> Some (ifstat state)
   | Lexer.Kw "while" ->
-    adv s;
-    let c = expr s in
-    expect_kw s "do";
-    let b = block s in
-    expect_kw s "end";
+    adv state;
+    let c = expr state in
+    expect_kw state "do";
+    let b = block state in
+    expect_kw state "end";
     Some (While (c, b))
   | Lexer.Kw "do" ->
-    adv s;
-    let b = block s in
-    expect_kw s "end";
+    adv state;
+    let b = block state in
+    expect_kw state "end";
     Some (Do b)
-  | Lexer.Kw "for" -> Some (forstat s l)
+  | Lexer.Kw "for" -> Some (forstat state l)
   | Lexer.Kw "repeat" ->
-    adv s;
-    let b = block s in
-    expect_kw s "until";
-    Some (Repeat (b, expr s))
-  | Lexer.Kw "function" -> adv s; Some (funcstat s l)
+    adv state;
+    let b = block state in
+    expect_kw state "until";
+    Some (Repeat (b, expr state))
+  | Lexer.Kw "function" -> adv state; Some (funcstat state l)
   | Lexer.Kw "local" ->
-    adv s;
-    if accept_kw s "function" then begin
-      let d = new_decl s (expect_name s) in
-      Some (LocalFunc (d, funcbody s l false))
-    end else Some (localstat s l)
-  | Lexer.Kw "break" -> adv s; Some Break
-  | Lexer.Kw "goto" -> fail s "goto is not supported yet"
-  | Lexer.Sym "::" -> fail s "labels are not supported yet"
-  | _ -> Some (exprstat s l)
+    adv state;
+    if accept_kw state "function" then begin
+      let d = new_decl state (expect_name state) in
+      Some (LocalFunc (d, funcbody state l false))
+    end else Some (localstat state l)
+  | Lexer.Kw "break" -> adv state; Some Break
+  | Lexer.Kw "goto" -> fail state "goto is not supported yet"
+  | Lexer.Sym "::" -> fail state "labels are not supported yet"
+  | _ -> Some (exprstat state l)
 
-and funcstat s l =
-  let n = expect_name s in
+and funcstat state l =
+  let n = expect_name state in
   let target = ref (var_ref n l) in
   let has_self = ref false in
-  while is_sym s "." do
-    adv s;
-    target := Index (!target, Str (expect_name s), l)
+  while is_sym state "." do
+    adv state;
+    target := Index (!target, Str (expect_name state), l)
   done;
-  if accept_sym s ":" then begin
-    target := Index (!target, Str (expect_name s), l);
+  if accept_sym state ":" then begin
+    target := Index (!target, Str (expect_name state), l);
     has_self := true
   end;
-  Assign ([ !target ], [ Func (funcbody s l !has_self) ], l)
+  Assign ([ !target ], [ Func (funcbody state l !has_self) ], l)
 
-and localstat s l =
+and localstat state l =
   let rec names () =
-    let d = new_decl s (expect_name s) in
-    if accept_sym s "<" then begin
-      if expect_name s <> "const" then fail s "only <const> attributes are supported";
-      expect_sym s ">"
+    let d = new_decl state (expect_name state) in
+    if accept_sym state "<" then begin
+      if expect_name state <> "const" then fail state "only <const> attributes are supported";
+      expect_sym state ">"
     end;
-    if accept_sym s "," then d :: names () else [ d ]
+    if accept_sym state "," then d :: names () else [ d ]
   in
   let ds = names () in
-  let es = if accept_sym s "=" then exprlist s else [] in
+  let es = if accept_sym state "=" then exprlist state else [] in
   Local (ds, es, l)
 
-and exprstat s l =
-  let e = suffixed s in
-  if is_sym s "=" || is_sym s "," then begin
-    let target e = match e with Var _ | Index _ -> e | _ -> near s "cannot assign to this expression" in
+and exprstat state l =
+  let e = suffixed state in
+  if is_sym state "=" || is_sym state "," then begin
+    let target e = match e with Var _ | Index _ -> e | _ -> near state "cannot assign to this expression" in
     let rec more acc =
-      if accept_sym s "," then more (target (suffixed s) :: acc) else List.rev acc
+      if accept_sym state "," then more (target (suffixed state) :: acc) else List.rev acc
     in
     let ts = more [ target e ] in
-    expect_sym s "=";
-    Assign (ts, exprlist s, l)
+    expect_sym state "=";
+    Assign (ts, exprlist state, l)
   end else
     match e with
     | Call _ | MethCall _ -> CallStmt e
-    | _ -> near s "syntax error"
+    | _ -> near state "syntax error"
 
-and ifstat s =
-  adv s;
-  let c = expr s in
-  expect_kw s "then";
-  let b = block s in
+and ifstat state =
+  adv state;
+  let c = expr state in
+  expect_kw state "then";
+  let b = block state in
   let rec rest clauses =
-    if accept_kw s "elseif" then begin
-      let c = expr s in
-      expect_kw s "then";
-      let b = block s in
+    if accept_kw state "elseif" then begin
+      let c = expr state in
+      expect_kw state "then";
+      let b = block state in
       rest ((c, b) :: clauses)
-    end else if accept_kw s "else" then begin
-      let e = block s in
-      expect_kw s "end";
+    end else if accept_kw state "else" then begin
+      let e = block state in
+      expect_kw state "end";
       (List.rev clauses, Some e)
     end else begin
-      expect_kw s "end";
+      expect_kw state "end";
       (List.rev clauses, None)
     end
   in
   let cl, e = rest [ (c, b) ] in
   If (cl, e)
 
-and forstat s l =
-  adv s;
-  let n1 = expect_name s in
-  if accept_sym s "=" then begin
-    let start = expr s in
-    expect_sym s ",";
-    let stop = expr s in
-    let step = if accept_sym s "," then Some (expr s) else None in
-    expect_kw s "do";
-    let d = new_decl s n1 in
-    let b = block s in
-    expect_kw s "end";
+and forstat state l =
+  adv state;
+  let n1 = expect_name state in
+  if accept_sym state "=" then begin
+    let start = expr state in
+    expect_sym state ",";
+    let stop = expr state in
+    let step = if accept_sym state "," then Some (expr state) else None in
+    expect_kw state "do";
+    let d = new_decl state n1 in
+    let b = block state in
+    expect_kw state "end";
     NumFor (d, start, stop, step, b, l)
   end else begin
-    let rec names acc = if accept_sym s "," then names (new_decl s (expect_name s) :: acc) else List.rev acc in
-    let ds = names [ new_decl s n1 ] in
-    expect_kw s "in";
-    let es = exprlist s in
-    expect_kw s "do";
-    let b = block s in
-    expect_kw s "end";
+    let rec names acc = if accept_sym state "," then names (new_decl state (expect_name state) :: acc) else List.rev acc in
+    let ds = names [ new_decl state n1 ] in
+    expect_kw state "in";
+    let es = exprlist state in
+    expect_kw state "do";
+    let b = block state in
+    expect_kw state "end";
     GenFor (ds, es, b, l)
   end
 
 let parse ?(fid = 0) ?(next_id = 0) ?(next_fid = 0) (toks : Lexer.t array) : func * int * int =
-  let s = { toks; p = 0; next_id; next_fid; vararg = [ true ] } in
-  let body = block s in
-  if tok s <> Lexer.Eof then near s "'<eof>' expected";
-  ({ fid; params = []; vararg = true; body; fline = 1; upvals = [||] }, s.next_id, s.next_fid)
+  let state = { toks; p = 0; next_id; next_fid; vararg = [ true ] } in
+  let body = block state in
+  if tok state <> Lexer.Eof then near state "'<eof>' expected";
+  ({ fid; params = []; vararg = true; body; fline = 1; upvals = [||] }, state.next_id, state.next_fid)

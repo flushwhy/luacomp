@@ -1,13 +1,13 @@
 open Ast
 
-let requires (f : func) : string list =
+let requires (fn : func) : string list =
   let found = ref [] in
   let rec expr = function
     | Call (Var { name = "require"; _ }, [ Str s ], _) -> found := s :: !found
-    | Call (f, args, _) -> expr f; List.iter expr args
+    | Call (fn, args, _) -> expr fn; List.iter expr args
     | MethCall (o, _, args, _) -> expr o; List.iter expr args
     | Index (o, k, _) -> expr o; expr k
-    | Func f -> block f.body
+    | Func fn -> block fn.body
     | Paren e -> expr e
     | Bin (_, a, b, _) -> expr a; expr b
     | Un (_, a, _) -> expr a
@@ -25,7 +25,7 @@ let requires (f : func) : string list =
     | Return (es, _) -> List.iter expr es
     | Break -> ()
     | Do b -> block b
-    | LocalFunc (_, f) -> block f.body
+    | LocalFunc (_, fn) -> block fn.body
   and block b = List.iter stmt b in
-  block f.body;
+  block fn.body;
   List.rev !found

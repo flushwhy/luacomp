@@ -17,8 +17,8 @@ type modstate = {
   mutable nkey : int;
 }
 
-type fs = {
-  ms : modstate;
+type fn_state = {
+  module_state : modstate;
   fn : func;
   body : Buffer.t;
   allocas : Buffer.t;
@@ -29,70 +29,70 @@ type fs = {
   mutable ret_ty : Infer.ty option;
 }
 
-let fresh fs = fs.tmp <- fs.tmp + 1; fs.tmp
-let reg fs = sprintf "%%t%d" (fresh fs)
-let raw_label fs l = Buffer.add_string fs.body (l ^ ":\n"); fs.terminated <- false
-let open_block fs = if fs.terminated then raw_label fs (sprintf "dead%d" (fresh fs))
+let fresh fn_state = fn_state.tmp <- fn_state.tmp + 1; fn_state.tmp
+let reg fn_state = sprintf "%%t%d" (fresh fn_state)
+let raw_label fn_state l = Buffer.add_string fn_state.body (l ^ ":\n"); fn_state.terminated <- false
+let open_block fn_state = if fn_state.terminated then raw_label fn_state (sprintf "dead%d" (fresh fn_state))
 
-let ins fs fmt =
-  ksprintf (fun s -> open_block fs; Buffer.add_string fs.body ("  " ^ s ^ "\n")) fmt
+let ins fn_state fmt =
+  ksprintf (fun s -> open_block fn_state; Buffer.add_string fn_state.body ("  " ^ s ^ "\n")) fmt
 
-let term fs fmt =
+let term fn_state fmt =
   ksprintf
-    (fun s -> open_block fs; Buffer.add_string fs.body ("  " ^ s ^ "\n"); fs.terminated <- true)
+    (fun s -> open_block fn_state; Buffer.add_string fn_state.body ("  " ^ s ^ "\n"); fn_state.terminated <- true)
     fmt
 
-let label fs l =
-  if not fs.terminated then term fs "br label %%%s" l;
-  raw_label fs l
+let label fn_state l =
+  if not fn_state.terminated then term fn_state "br label %%%s" l;
+  raw_label fn_state l
 
 let fname fid = if fid = 0 then "@lua_main" else sprintf "@f%d" fid
 
 (* ---- stack slots ---- *)
 
-let new_slot fs =
-  let n = sprintf "%%v%d" (fresh fs) in
-  bprintf fs.allocas "  %s = alloca %%V, align 8\n" n;
+let new_slot fn_state =
+  let n = sprintf "%%v%d" (fresh fn_state) in
+  bprintf fn_state.allocas "  %s = alloca %%V, align 8\n" n;
   n
 
-let alloc_array fs k =
+let alloc_array fn_state k =
   if k = 0 then "null"
   else begin
-    let a = sprintf "%%a%d" (fresh fs) in
-    bprintf fs.allocas "  %s = alloca %%V, i32 %d, align 8\n" a k;
+    let a = sprintf "%%a%d" (fresh fn_state) in
+    bprintf fn_state.allocas "  %s = alloca %%V, i32 %d, align 8\n" a k;
     a
   end
 
-let elem fs arr i =
-  let r = reg fs in
-  ins fs "%s = getelementptr inbounds %%V, ptr %s, i64 %d" r arr i;
+let elem fn_state arr i =
+  let r = reg fn_state in
+  ins fn_state "%s = getelementptr inbounds %%V, ptr %s, i64 %d" r arr i;
   r
 
-let field fs p i =
-  let r = reg fs in
-  ins fs "%s = getelementptr inbounds %%V, ptr %s, i32 0, i32 %d" r p i;
+let field fn_state p i =
+  let r = reg fn_state in
+  ins fn_state "%s = getelementptr inbounds %%V, ptr %s, i32 0, i32 %d" r p i;
   r
 
-let set_tagged fs p tag ty payload =
-  ins fs "store i64 %d, ptr %s" tag (field fs p 0);
-  ins fs "store %s %s, ptr %s" ty payload (field fs p 1)
+let set_tagged fn_state p tag ty payload =
+  ins fn_state "store i64 %d, ptr %s" tag (field fn_state p 0);
+  ins fn_state "store %s %s, ptr %s" ty payload (field fn_state p 1)
 
-let set_nil fs p = set_tagged fs p 0 "i64" "0"
+let set_nil fn_state p = set_tagged fn_state p 0 "i64" "0"
 
-let copy fs dst src =
-  let t = reg fs in
-  ins fs "%s = load %%V, ptr %s" t src;
-  ins fs "store %%V %s, ptr %s" t dst
+let copy fn_state dst src =
+  let t = reg fn_state in
+  ins fn_state "%s = load %%V, ptr %s" t src;
+  ins fn_state "store %%V %s, ptr %s" t dst
 
-let copy_tmp fs src =
-  let t = new_slot fs in
-  copy fs t src;
+let copy_tmp fn_state src =
+  let t = new_slot fn_state in
+  copy fn_state t src;
   t
 
-let truthy fs p =
-  let t = reg fs and u = reg fs in
-  ins fs "%s = call i32 @lr_truthy(ptr %s)" t p;
-  ins fs "%s = icmp ne i32 %s, 0" u t;
+let truthy fn_state p =
+  let t = reg fn_state and u = reg fn_state in
+  ins fn_state "%s = call i32 @lr_truthy(ptr %s)" t p;
+  ins fn_state "%s = icmp ne i32 %s, 0" u t;
   u
 
 (* ---- static constants ---- *)
@@ -112,156 +112,156 @@ let ir_bytes s =
     s;
   Buffer.contents b
 
-let key_const ms s =
-  match Hashtbl.find_opt ms.keys s with
+let key_const module_state s =
+  match Hashtbl.find_opt module_state.keys s with
   | Some k -> k
   | None ->
-    let id = ms.nkey in
-    ms.nkey <- id + 1;
+    let id = module_state.nkey in
+    module_state.nkey <- id + 1;
     let n = String.length s in
-    bprintf ms.consts
+    bprintf module_state.consts
       "@.s%d = private unnamed_addr constant { i64, i64, [%d x i8] } { i64 %d, i64 %Ld, [%d x i8] c\"%s\\00\" }\n"
       id (n + 1) n (fnv s) (n + 1) (ir_bytes s);
-    bprintf ms.consts "@k%d = internal constant %%V { i64 4, i64 ptrtoint (ptr @.s%d to i64) }\n" id id;
+    bprintf module_state.consts "@k%d = internal constant %%V { i64 4, i64 ptrtoint (ptr @.s%d to i64) }\n" id id;
     let name = sprintf "@k%d" id in
-    Hashtbl.add ms.keys s name;
+    Hashtbl.add module_state.keys s name;
     name
 
-let func_const ms fid =
-  if not (Hashtbl.mem ms.fconsts fid) then begin
-    Hashtbl.add ms.fconsts fid ();
-    bprintf ms.consts "@c%d = internal global { ptr, i64 } { ptr %s, i64 0 }\n" fid (fname fid);
-    bprintf ms.consts "@v%d = internal constant %%V { i64 6, i64 ptrtoint (ptr @c%d to i64) }\n" fid fid
+let func_const module_state fid =
+  if not (Hashtbl.mem module_state.fconsts fid) then begin
+    Hashtbl.add module_state.fconsts fid ();
+    bprintf module_state.consts "@c%d = internal global { ptr, i64 } { ptr %s, i64 0 }\n" fid (fname fid);
+    bprintf module_state.consts "@v%d = internal constant %%V { i64 6, i64 ptrtoint (ptr @c%d to i64) }\n" fid fid
   end;
   sprintf "@v%d" fid
 
 (* ---- locals, boxes, upvalues ---- *)
 
-let is_boxed fs id = Hashtbl.mem fs.ms.info.Resolve.boxed id
+let is_boxed fn_state id = Hashtbl.mem fn_state.module_state.info.Resolve.boxed id
 let slot id = sprintf "%%l%d" id
 
-let local_ty fs id = Infer.local_ty fs.ms.infer id
-let typed_local fs id = match local_ty fs id with Infer.TInt | Infer.TFlt -> true | _ -> false
+let local_ty fn_state id = Infer.local_ty fn_state.module_state.infer id
+let typed_local fn_state id = match local_ty fn_state id with Infer.TInt | Infer.TFlt -> true | _ -> false
 let llty = function Infer.TInt -> "i64" | _ -> "double"
 
-let slot_type fs id =
-  if is_boxed fs id then "ptr"
-  else match local_ty fs id with Infer.TInt -> "i64" | Infer.TFlt -> "double" | _ -> "%V"
+let slot_type fn_state id =
+  if is_boxed fn_state id then "ptr"
+  else match local_ty fn_state id with Infer.TInt -> "i64" | Infer.TFlt -> "double" | _ -> "%V"
 
-let ensure_slot fs id =
-  if not (Hashtbl.mem fs.declared id) then begin
-    Hashtbl.add fs.declared id ();
-    bprintf fs.allocas "  %s = alloca %s, align 8\n" (slot id) (slot_type fs id)
+let ensure_slot fn_state id =
+  if not (Hashtbl.mem fn_state.declared id) then begin
+    Hashtbl.add fn_state.declared id ();
+    bprintf fn_state.allocas "  %s = alloca %s, align 8\n" (slot id) (slot_type fn_state id)
   end
 
-let load_slot fs id =
-  let r = reg fs in
-  ins fs "%s = load ptr, ptr %s" r (slot id);
+let load_slot fn_state id =
+  let r = reg fn_state in
+  ins fn_state "%s = load ptr, ptr %s" r (slot id);
   r
 
-let local_ptr fs id =
-  ensure_slot fs id;
-  if is_boxed fs id then load_slot fs id else slot id
+let local_ptr fn_state id =
+  ensure_slot fn_state id;
+  if is_boxed fn_state id then load_slot fn_state id else slot id
 
-let new_local fs id =
-  ensure_slot fs id;
-  if is_boxed fs id then begin
-    let b = reg fs in
-    ins fs "%s = call ptr @lr_box_new()" b;
-    ins fs "store ptr %s, ptr %s" b (slot id);
+let new_local fn_state id =
+  ensure_slot fn_state id;
+  if is_boxed fn_state id then begin
+    let b = reg fn_state in
+    ins fn_state "%s = call ptr @lr_box_new()" b;
+    ins fn_state "store ptr %s, ptr %s" b (slot id);
     b
   end else slot id
 
-let upval_ptr fs idx =
-  let p = reg fs and b = reg fs in
-  ins fs "%s = getelementptr inbounds ptr, ptr %%self, i64 %d" p (2 + idx);
-  ins fs "%s = load ptr, ptr %s" b p;
+let upval_ptr fn_state idx =
+  let p = reg fn_state and b = reg fn_state in
+  ins fn_state "%s = getelementptr inbounds ptr, ptr %%self, i64 %d" p (2 + idx);
+  ins fn_state "%s = load ptr, ptr %s" b p;
   b
 
 let index_of arr id =
   let rec go i = if arr.(i) = id then i else go (i + 1) in
   go 0
 
-let box_for_capture fs id =
-  if Hashtbl.find fs.ms.info.Resolve.owner id = fs.fn.fid then load_slot fs id
-  else upval_ptr fs (index_of fs.fn.upvals id)
+let box_for_capture fn_state id =
+  if Hashtbl.find fn_state.module_state.info.Resolve.owner id = fn_state.fn.fid then load_slot fn_state id
+  else upval_ptr fn_state (index_of fn_state.fn.upvals id)
 
 (* ---- unboxed numbers ---- *)
 
-let alloca_raw fs ty =
-  let n = sprintf "%%r%d" (fresh fs) in
-  bprintf fs.allocas "  %s = alloca %s, align 8\n" n ty;
+let alloca_raw fn_state ty =
+  let n = sprintf "%%r%d" (fresh fn_state) in
+  bprintf fn_state.allocas "  %s = alloca %s, align 8\n" n ty;
   n
 
-let store_typed fs id r =
-  ensure_slot fs id;
-  ins fs "store %s %s, ptr %s" (llty (local_ty fs id)) r (slot id)
+let store_typed fn_state id r =
+  ensure_slot fn_state id;
+  ins fn_state "store %s %s, ptr %s" (llty (local_ty fn_state id)) r (slot id)
 
-let load_typed fs id =
-  ensure_slot fs id;
-  let r = reg fs in
-  ins fs "%s = load %s, ptr %s" r (llty (local_ty fs id)) (slot id);
+let load_typed fn_state id =
+  ensure_slot fn_state id;
+  let r = reg fn_state in
+  ins fn_state "%s = load %s, ptr %s" r (llty (local_ty fn_state id)) (slot id);
   r
 
-let payload_load fs ty v =
-  let p = field fs v 1 in
-  let r = reg fs in
-  ins fs "%s = load %s, ptr %s" r (llty ty) p;
+let payload_load fn_state ty v =
+  let p = field fn_state v 1 in
+  let r = reg fn_state in
+  ins fn_state "%s = load %s, ptr %s" r (llty ty) p;
   r
 
-let box_typed fs ty r =
-  let p = new_slot fs in
-  set_tagged fs p (if ty = Infer.TInt then 2 else 3) (llty ty) r;
+let box_typed fn_state ty r =
+  let p = new_slot fn_state in
+  set_tagged fn_state p (if ty = Infer.TInt then 2 else 3) (llty ty) r;
   p
 
-let to_double fs ty r =
+let to_double fn_state ty r =
   if ty = Infer.TInt then begin
-    let d = reg fs in
-    ins fs "%s = sitofp i64 %s to double" d r;
+    let d = reg fn_state in
+    ins fn_state "%s = sitofp i64 %s to double" d r;
     d
   end else r
 
-let init_local_value fs id v =
-  if typed_local fs id then store_typed fs id (payload_load fs (local_ty fs id) v)
-  else copy fs (new_local fs id) v
+let init_local_value fn_state id v =
+  if typed_local fn_state id then store_typed fn_state id (payload_load fn_state (local_ty fn_state id) v)
+  else copy fn_state (new_local fn_state id) v
 
-let assign_local_value fs id v =
-  if typed_local fs id then store_typed fs id (payload_load fs (local_ty fs id) v)
-  else copy fs (local_ptr fs id) v
+let assign_local_value fn_state id v =
+  if typed_local fn_state id then store_typed fn_state id (payload_load fn_state (local_ty fn_state id) v)
+  else copy fn_state (local_ptr fn_state id) v
 
 (* ---- error sites: one pointer store per fallible operation ---- *)
 
-let c_string ms prefix s =
-  match Hashtbl.find_opt ms.keys (prefix ^ s) with
+let c_string module_state prefix s =
+  match Hashtbl.find_opt module_state.keys (prefix ^ s) with
   | Some n -> n
   | None ->
-    let id = ms.nkey in
-    ms.nkey <- id + 1;
+    let id = module_state.nkey in
+    module_state.nkey <- id + 1;
     let n = String.length s in
-    bprintf ms.consts "@d%d = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n" id (n + 1) (ir_bytes s);
+    bprintf module_state.consts "@d%d = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n" id (n + 1) (ir_bytes s);
     let name = sprintf "@d%d" id in
-    Hashtbl.add ms.keys (prefix ^ s) name;
+    Hashtbl.add module_state.keys (prefix ^ s) name;
     name
 
-let site_global ms line d0 d1 =
-  let name_of = function None -> "null" | Some s -> c_string ms "desc:" s in
+let site_global module_state line d0 d1 =
+  let name_of = function None -> "null" | Some s -> c_string module_state "desc:" s in
   let a = name_of d0 and b = name_of d1 in
   let key = sprintf "%d|%s|%s" line a b in
-  match Hashtbl.find_opt ms.sites key with
+  match Hashtbl.find_opt module_state.sites key with
   | Some n -> n
   | None ->
-    let n = sprintf "@s%d" (Hashtbl.length ms.sites) in
-    bprintf ms.consts "%s = private constant { i32, i32, ptr, ptr } { i32 %d, i32 0, ptr %s, ptr %s }\n" n line a b;
-    Hashtbl.add ms.sites key n;
+    let n = sprintf "@s%d" (Hashtbl.length module_state.sites) in
+    bprintf module_state.consts "%s = private constant { i32, i32, ptr, ptr } { i32 %d, i32 0, ptr %s, ptr %s }\n" n line a b;
+    Hashtbl.add module_state.sites key n;
     n
 
-let set_site fs line d0 d1 =
-  ins fs "store ptr %s, ptr @lr_site" (site_global fs.ms line d0 d1)
+let set_site fn_state line d0 d1 =
+  ins fn_state "store ptr %s, ptr @lr_site" (site_global fn_state.module_state line d0 d1)
 
-let global_cache ms key =
+let global_cache module_state key =
   let name = "@gc" ^ String.sub key 2 (String.length key - 2) in
-  if not (Hashtbl.mem ms.keys ("gc:" ^ name)) then begin
-    Hashtbl.add ms.keys ("gc:" ^ name) name;
-    bprintf ms.consts "%s = internal global { i64, ptr } zeroinitializer\n" name
+  if not (Hashtbl.mem module_state.keys ("gc:" ^ name)) then begin
+    Hashtbl.add module_state.keys ("gc:" ^ name) name;
+    bprintf module_state.consts "%s = internal global { i64, ptr } zeroinitializer\n" name
   end;
   name
