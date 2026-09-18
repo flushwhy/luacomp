@@ -28,13 +28,12 @@ let red = paint "31;1"
 let yellow = paint "33"
 let bold = paint "1"
 
-let glyph_ok () = if !look = Fancy then "✔" else "+"
-let glyph_fail () = if !look = Fancy then "✘" else "x"
-let glyph_arrow () = if !look = Fancy then "→" else "->"
-let dot () = if !look = Fancy then "·" else "|"
+let glyph_ok () = "ok"
+let glyph_fail () = "ERROR"
+let glyph_arrow () = "->"
+let dot () = "|"
 
-let spinner_frames () =
-  if !look = Fancy then [| "⠋"; "⠙"; "⠹"; "⠸"; "⠼"; "⠴"; "⠦"; "⠧"; "⠇"; "⠏" |] else [| "|"; "/"; "-"; "\\" |]
+let spinner_frames () = [| "|"; "/"; "-"; "\\" |]
 
 let fmt_time s = if s < 10.0 then Printf.sprintf "%.2fs" s else Printf.sprintf "%.1fs" s
 
@@ -56,7 +55,7 @@ let active_line s =
   let frames = spinner_frames () in
   let spin = frames.(!tick mod Array.length frames) in
   let prog = match s.progress with Some (d, t) -> "  " ^ bar d t | None -> "" in
-  Printf.sprintf " %s %-9s %s%s  %s" (cyan spin) (bold s.name) s.detail prog (dim (fmt_time (now () -. s.started)))
+  Printf.sprintf " %s %-11s  %s%s  %s" (cyan spin) (bold s.name) s.detail prog (dim (fmt_time (now () -. s.started)))
 
 let spinner_loop () =
   while !running do
@@ -119,8 +118,8 @@ let finish ?detail () =
        let d = match detail with Some d -> d | None -> s.detail in
        clear_line ();
        let t = fmt_time (now () -. s.started) in
-       if !look = Plain then Printf.printf "[luacomp] %s: %s (%s)\n%!" s.name d t
-       else Printf.printf " %s %-9s %s  %s\n%!" (green (glyph_ok ())) (bold s.name) d (dim t);
+       if !look = Plain then Printf.printf "[luacomp] %s:  %s (%s)\n%!" s.name d t
+       else Printf.printf " %s %-11s  %s  %s\n%!" (green (glyph_ok ())) (bold s.name) d (dim t);
        active := None
      | None -> ());
     Mutex.unlock lock
@@ -135,7 +134,7 @@ let summary ~out ~size ~seconds =
   if !enabled then begin
     if !look = Plain then Printf.printf "[luacomp] built %s (%s) in %s\n%!" out (fmt_size size) (fmt_time seconds)
     else
-      Printf.printf "\n %s %s  %s  %s\n\n%!" (green (glyph_ok ())) (bold (green out)) (fmt_size size)
+      Printf.printf "\n %s  %s  %s  %s\n\n%!" (green (glyph_ok ())) (bold (green out)) (fmt_size size)
         (dim ("built in " ^ fmt_time seconds))
   end
 
@@ -147,6 +146,6 @@ let warn text =
   if !enabled then begin
     Mutex.lock lock;
     clear_line ();
-    Printf.printf " %s %s\n%!" (yellow "!") text;
+    Printf.printf " %s  %s\n%!" (yellow "NOTE") text;
     Mutex.unlock lock
   end

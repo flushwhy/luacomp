@@ -105,7 +105,7 @@ let compile_to_ir ~love path =
     let info = Resolve.run chunks in
     let infer = Infer.run chunks info ~lua51:!Lexer.lua51 ~enabled:(not !no_infer) in
     Ui.finish ~detail:(analysis_summary infer) ();
-    Ui.begin_ "codegen" "emitting LLVM IR";
+    Ui.begin_ "emit IR" "writing LLVM IR";
     let ir = Backend.Codegen.compile main mods info infer ~love ~files in
     Ui.finish ~detail:(Printf.sprintf "%s of LLVM IR" (Ui.fmt_size (String.length ir))) ();
     ir
