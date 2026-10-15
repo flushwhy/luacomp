@@ -1,69 +1,68 @@
 # Architecture
 
-Pipeline:
+luacomp is a small pipeline. Each step hands a simpler form to the next one.
 
-    .lua (+ required files) -> Lexer -> Parser -> Resolve -> Infer -> Gen (LLVM IR) -> clang+LTO + runtime -> exe
+    Lua files -> Lexer -> Parser -> Resolve -> Infer -> IR -> clang + runtime -> exe
 
-## Files
+`require("name")` is handled before parsing. The driver finds `name.lua` or `name/init.lua` beside the main file, parses it too, and bundles it into the program.
 
-| Path | Job |
-|---|---|
-| `frontend/lexer.ml` | text to tokens. `Lexer.lua51` switches dialect |
-| `frontend/parser.ml` | tokens to AST. Rejects syntax the dialect lacks |
-| `frontend/resolve.ml` | names to locals, upvalues, statics, globals |
-| `frontend/infer.ml` | numeric type inference for locals (`TInt`, `TFlt`, `TAny`) |
-| `frontend/walk.ml` | finds `require("x")` calls |
-| `backend/emit.ml` | low level IR helpers: slots, labels, constants |
-| `backend/gen.ml` | AST to IR. Expressions, calls, statements |
-| `backend/codegen.ml` | module assembly, function entry |
-| `runtime/lr.h` | all runtime types and API |
-| `runtime/gc.c` | conservative mark and sweep |
-| `runtime/coroutine.c` | coroutines: ucontext (POSIX), fibers (Windows) |
-| `runtime/table.c` | array part plus hash part |
-| `runtime/value.c` | ops, metamethods, calls, errors |
-| `runtime/lib_*.c` | standard library |
-| `runtime/love*.c`, `love_prelude.lua` | LÖVE-compatible runtime: software renderer, input, loop, Lua-side objects |
-| `runtime/love_audio*.c` | audio: WAV/OGG decoders, mixer, Windows waveOut backend, headless dump backend |
-| `compiler/ui.ml`, `compiler/build.ml` | progress display, object cache, parallel compile, ThinLTO link |
-| `runtime/love_win.c`, `love_null.c` | window backends: Win32, headless (scripted input, PPM screenshots) |
+## The steps
 
-## Core ideas
+1. `frontend/lexer.ml` turns text into tokens. A global flag switches between Lua 5.4 and 5.1.
+2. `frontend/parser.ml` turns tokens into an AST. It rejects syntax the chosen dialect does not have.
+3. `frontend/resolve.ml` decides what each name means: a local, an upvalue, a static local function, or a global. Captured locals are put in boxes.
+4. `frontend/infer.ml` guesses which locals only hold numbers. Those locals use raw machine values instead of boxed Lua values.
+5. `backend/emit.ml` and `backend/gen.ml` write LLVM IR. Most operations call the C runtime. Numeric operations can become plain LLVM instructions.
+6. `backend/codegen.ml` assembles the IR into one module and emits the program entry point.
+7. `compiler/build.ml` compiles the runtime, links everything with clang and lld, and caches the results.
 
-- Value = `{tag, payload}`. 16 bytes. Lives in a stack slot.
-- Function ABI: `i32 f(Closure *self, Value *args, i32 nargs)`.
-  Returns result count. Results sit in `lr_R`.
-- Captured locals live in GC boxes. Closure holds box pointers.
-- Local function that is never reassigned and captures nothing is **static**:
-  direct call, no closure object.
-- Globals live in the table `lr_G`.
-- Dialect flag `LUA51` is a C macro. Numbers are doubles in 5.1 mode.
-- `require("a.b")` with a string literal: the driver finds `a/b.lua`, compiles it into the exe,
-  and registers it in `package.preload`. No files are needed at run time.
-- Inference: a local that is only ever assigned ints (or only floats) is stored as raw `i64`/`double`.
-  Arithmetic, comparisons and `for` loops on such locals become plain LLVM instructions.
-  Anything captured, passed as a parameter, or read from a table stays boxed (`TAny`).
-  `--no-infer` turns this off, useful to compare or debug.
-- Static local functions whose params and returns are all numeric get a typed entry
-  (`i64 f(i64, ...)`). Calls become plain native calls. Anything that uses such a function as a
-  value turns this off for it.
-- Error positions: every fallible op stores a pointer to a constant site record
-  `{line+file id, names}` into `lr_site`. The runtime reads it to build messages.
-- Build: runtime files are compiled once per (source, flags, clang version) and cached. Core files are ThinLTO bitcode,
-  library files are plain objects, so only the generated code is optimized together with the core at link time.
-- `pairs`/`ipairs` loops call `lr_forin`, which iterates tables directly without a Lua call per step.
-- Globals use a per-name cache (`lr_getglobal_c`). `t[i]` and `t.name` have fast paths.
-- Coroutines own a separate C stack. The GC scans suspended stacks too.
+## How values work
 
-## Where to add things
+A Lua value has a tag and a payload. It takes 16 bytes and lives in a stack slot.
 
-- New operator: `ast.ml`, `parser.ml` (binop table), `gen.ml` (`binop_fn`), `value.c`, `codegen.ml` (declaration list).
-- New library function: `lib_*.c`, one `NATIVE`, one `lib_register`.
-- New optimization: extend `infer.ml` (what is known) and `gen.ml` (`num`, `cond`, loops).
-  Ideas: parameter types from call sites, table shape inference, inline caches for globals.
-  A real LIR (SSA) would sit between `Infer` and `Gen`. Not built yet.
-- LÖVE bridge: expose `love` as a table of natives in a new `lib_love.c`.
+A normal function receives a closure, an argument array, and an argument count. It returns the number of results. Results go into a shared array named `lr_R`.
+
+A local function that is never reassigned and captures nothing can be *static*. The compiler calls it directly, with no closure object. If its parameters and results are all numbers, it gets a plain native signature such as `i64 f(i64, i64)`.
+
+Globals live in one table. Each global name also has a small cache, so repeated reads skip a hash lookup.
+
+## Type inference
+
+Inference is deliberately narrow. It only tracks local numbers.
+
+A local that is only ever assigned integers becomes an `i64`. A local that is only ever assigned floats becomes a `double`. Captured locals, parameters of ordinary functions, and values read from tables stay boxed. `Gt` and other comparisons on typed locals become plain LLVM comparisons. Numeric `for` loops become plain counter loops.
+
+`--no-infer` disables all of this. That is the easiest way to compare output or debug a codegen problem.
+
+## Errors
+
+Every operation that can fail stores a small record in `lr_site`. The record holds the line, the file id, and up to two short names, such as `field 'enemies'`. The runtime reads this record when it builds an error message.
+
+## Coroutines and garbage collection
+
+A coroutine has its own C stack. Windows uses fibers. Other systems use `ucontext`. Values passed between coroutines are copied to a small transfer buffer.
+
+The collector is conservative. It scans the C stack, the shared result array, global roots, and the stacks of suspended coroutines. Tables use an array part and an open-addressed hash part.
+
+## Build cache
+
+Runtime C sources are embedded into the compiler at build time. On the first build they are written to a cache folder and compiled once per source, flag set, and clang version. Core files are ThinLTO bitcode. Library files are plain objects. Only the generated program is optimized during the final link.
+
+If lld is missing, the build falls back to a normal link and prints a warning.
+
+## LÖVE runtime
+
+`runtime/love.c` registers the LÖVE API as native functions. `runtime/love_prelude.lua` adds the Lua-side objects for fonts, images, sounds, and sources. `lr_love_boot()` runs the prelude and `conf.lua`. `lr_love_run()` runs the main loop after the program starts.
+
+The window layer has two backends: Win32 and a headless backend used for scripted tests. The headless backend can write PPM screenshots. Audio decodes WAV and OGG into stereo samples and mixes them in software.
 
 ## Known limits
 
-No goto, `load`, dynamic `require`, file io, error line numbers, weak tables, `__gc`.
-GC is conservative: it scans the C stack.
+No goto, `load`, dynamic `require`, file IO, weak tables, `__gc`, real SSA, or stack traces. Error line numbers depend on the stored site records, so code paths without a site report no position. The collector is conservative and can keep dead values alive by mistake.
+
+## Where to add things
+
+- New operator: change `ast.ml`, the operator table in `parser.ml`, `gen.ml`, `value.c`, and the declaration list in `codegen.ml`.
+- New library function: add one `NATIVE` function and one `lib_register` call in a `runtime/lib_*.c` file.
+- New optimization: extend what `infer.ml` can prove, then use that fact in `gen.ml`.
+- New LÖVE function: expose it from `runtime/love.c` or add a Lua wrapper in `love_prelude.lua`.

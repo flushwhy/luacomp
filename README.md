@@ -1,133 +1,89 @@
 # luacomp
 
-Lua 5.4 → native executable. OCaml compiler, LLVM IR, C runtime. Early beta (v0).
+luacomp turns Lua into a native program.
 
-## Setup: Windows (PowerShell)
+It reads Lua 5.4 or Lua 5.1, writes LLVM IR, and uses clang to build an executable. The runtime is written in C. This is a side project and an early beta, not production software.
 
-    winget install --id=MartinStorsjo.LLVM-MinGW.UCRT -e    # clang + lld, no Visual Studio
-    winget install OCaml.opam                               # if you have no OCaml yet
+## Install
+
+Windows, in PowerShell:
+
+    winget install --id=MartinStorsjo.LLVM-MinGW.UCRT -e
+    winget install OCaml.opam
     opam install dune
-    build.bat            # makes luacomp.exe (bypasses the PowerShell signing block)
-    tests\run.bat        # runs tests, no Lua install needed
+    build.bat
+    tests\run.bat
 
-Open a new terminal after installing so PATH updates.
-The 32-bit clang that comes with Visual Studio is fine: luacomp switches it to 64-bit itself.
-Use the UCRT build of LLVM-MinGW (number output matches Lua).
-Official `LLVM.LLVM` also works, but needs Visual Studio Build Tools.
-MSYS2 shell: `make` and `make test` work too.
+Open a new terminal after installing so PATH updates. Use the UCRT build of LLVM-MinGW, because its number output matches Lua. If `build.bat` cannot find the Visual Studio libraries, run it from the "x64 Native Tools Command Prompt for VS 2022".
 
-## Setup: Linux
+Linux:
 
     sudo apt install ocaml-nox ocaml-dune clang lld
-    make && make test
+    make
+    make test
 
-## Use
+## Build a program
 
-    luacomp build game.lua -o game       # -O0 -O1 -O2 (default) -O3
-                                         # Windows: makes game.exe
-    luacomp build game.lua --target x86_64-w64-mingw32   # cross-compile (from Linux)
-    luacomp emit-ir game.lua           # print LLVM IR
-    luacomp build game.lua --keep-ir   # also writes game.ll
+    luacomp build game.lua -o game
 
-## How it works
+On Windows the output is `game.exe`. Pick an optimization level with `-O0`, `-O1`, `-O2` (default), or `-O3`.
 
-    .lua -> lexer -> parser -> resolver -> LLVM IR -> clang -flto + C runtime -> exe
+Other commands:
 
-See `docs/ARCHITECTURE.md`.
+    luacomp build game.lua --target x86_64-w64-mingw32   # cross-compile from Linux
+    luacomp emit-ir game.lua                            # print the LLVM IR
+    luacomp build game.lua --keep-ir                    # also save game.ll
+    luacomp doctor                                      # check the toolchain
+    luacomp clean-cache                                 # delete cached objects
 
-## Build speed and progress
+Build progress has a plain mode: use `--plain`, set `NO_COLOR=1`, or set `LUACOMP_ASCII=1` if symbols look wrong. Use `--verbose` to see every clang command.
 
-`luacomp build` shows live stages (parse, analyze, codegen, runtime, link) with a spinner and timings.
-Compiled runtime objects are cached, and linking uses ThinLTO with its own cache:
+The first build takes about 7 seconds. Later builds are faster because runtime objects and linker work are cached. The cache lives in `%LOCALAPPDATA%\luacomp` on Windows and `~/.cache/luacomp` elsewhere. Set `LUACOMP_CACHE` to move it.
 
-| Build | Time (1 core) |
-|---|---|
-| First build ever | ~7s |
-| Rebuild, nothing changed | 0.2s |
-| Rebuild after editing Lua | ~1.6s |
+## Two dialects
 
-Options: `--plain` (no colors or animation), `--verbose` (print every clang command).
-`NO_COLOR=1` also disables colors. Set `LUACOMP_ASCII=1` if your terminal shows broken symbols.
-Cache location: `%LOCALAPPDATA%\luacomp` on Windows, `~/.cache/luacomp` elsewhere (`LUACOMP_CACHE` overrides).
+    luacomp build game.lua --lua 5.4    # default
+    luacomp build game.lua --lua 5.1    # doubles, unpack, table.getn, bit.*
 
-    luacomp doctor         # shows clang, target, lld and cache size
-    luacomp clean-cache    # deletes the cache
-
-## Speed
-
-Native vs plain Lua 5.4, same machine:
-
-| Test | Native | Lua 5.4 |
-|---|---|---|
-| `fib(32)` (recursive, numeric) | 0.011s | 0.175s |
-| Int loop, 300 million steps | 0.31s | 2.9s |
-| Float loop, 50 million steps | 0.24s | 0.94s |
-| Table fill + sum, 3M x 10 | 0.32s | 0.54s |
-| 20M global function calls | 0.33s | 0.60s |
-| 5M method calls on objects | 0.44s | 0.38s |
-| 3M-step `ipairs`/`pairs` loops | 0.12s | 0.20s |
-
-Numeric locals, loops, and local functions that only see numbers are compiled to raw machine code.
-Use `--no-infer` to compare.
+Syntax and library functions from the other dialect are rejected. Lua files that mention `love.` are built as Lua 5.1 unless you pass `--lua 5.4`.
 
 ## LÖVE games
 
-    luacomp build examples\starfall\main.lua -o starfall        # Windows: starfall.exe
-    luacomp build game\main.lua --gui -o game                   # no console window
+    luacomp build examples\starfall\main.lua -o starfall
+    luacomp build game\main.lua --gui -o game
 
-If the source mentions `love.`, luacomp links the built-in LÖVE-compatible runtime
-(software renderer, no extra DLLs) and compiles as Lua 5.1 (LuaJIT rules) unless you pass `--lua 5.4`.
-`conf.lua` next to `main.lua` is used. Other files are found by `require`.
-The same code also runs under real LÖVE 11.x.
+The second command hides the console window. A `conf.lua` beside `main.lua` is used. Other files are found through `require` and bundled into the executable. The same source also runs in real LÖVE 11.x.
 
-Supported: `love.load/update/draw/keypressed/keyreleased/mousepressed/mousereleased/mousemoved/wheelmoved/textinput/quit`,
-`love.graphics` (rectangle, circle, ellipse, line, polygon, points, print, printf, setColor, clear, push/pop/translate/rotate/scale,
-fonts incl. .ttf files, images via `newImage` + `newQuad` + `draw`, `setBlendMode("alpha"|"add")`),
-`love.keyboard`, `love.mouse`, `love.timer`, `love.window`, `love.event.quit`, `love.math.random`, `love.filesystem.read/exists`.
-Sound: `love.audio.newSource(file or soundData)` with `play/pause/stop/seek/setVolume/setPitch/setLooping/clone`,
-`love.sound.newSoundData(samples, rate)` + `setSample`, `love.audio.setVolume`. Plays `.wav` and `.ogg`
-(mp3 is not supported). Windows output uses the system mixer API, no extra DLLs. Headless: `LOVE_AUDIO_DUMP=out.raw`.
-Not supported: canvases, shaders, scissor, joysticks, custom `love.run`, rotated text, 3D audio positions.
+Supported callbacks include `load`, `update`, `draw`, key and mouse events, `textinput`, `quit`, and `wheelmoved`. Supported modules include `graphics`, `keyboard`, `mouse`, `timer`, `window`, `event`, `math`, `filesystem`, `sound`, and `audio`. Graphics are drawn by a small software renderer. Audio plays WAV and OGG files, with no extra DLLs on Windows.
 
-Headless testing (Linux): `LOVE_FRAMES=600 LOVE_INPUT="space:10-200;left:50-90" LOVE_SHOT=out.ppm ./game`.
+Not supported: canvases, shaders, scissor, joysticks, custom `love.run`, rotated text, and mp3.
 
-## Dialects
+For headless testing on Linux:
 
-    luacomp build game.lua --lua 5.4    # default
-    luacomp build game.lua --lua 5.1    # doubles only, unpack, table.getn, math.pow, bit.*
+    LOVE_FRAMES=600 LOVE_INPUT="space:10-200;left:50-90" LOVE_SHOT=out.ppm ./game
 
-Syntax and library of the other dialect is rejected or absent.
+## What the language supports
 
-## Supported
+Most of core Lua: tables, metatables, closures, varargs, multiple returns, methods, generic `for`, `pcall`, `error`, coroutines, and `require` with a literal file name. Standard libraries: base, `coroutine`, `package`, `string`, `table`, `math`, basic `os`, `io.write`, `io.read`, and `bit` in 5.1 mode. A garbage collector is included.
 
-Everything in the core language except goto:
-tables, metatables (`__index __newindex __call __add ... __eq __lt __le __concat __len __tostring`),
-closures, varargs, multiple returns, methods, generic `for`, `pcall`, `error`,
-coroutines, and `require` of files next to the main script (bundled at compile time).
-Libraries: base, `coroutine`, `package`, `string` (patterns, format), `table`, `math`, `os` (basic), `io.write/read`, `bit` (5.1).
-Garbage collector included.
+Runtime errors include the file and line, for example:
 
-## Error messages
+    main.lua:12: attempt to index a nil value (field 'enemies')
 
-Errors carry position and names like real Lua: `main.lua:12: attempt to index a nil value (field 'enemies')`.
+Not yet supported: goto, `load`, dynamic `require`, file IO, weak tables, `__gc`, canvases, shaders, mp3, a real SSA layer, and stack traces.
 
-## Not yet
+## Speed
 
-goto, `load`, `require` with a non-literal name, file io, weak tables, `__gc`,
-canvases and shaders, mp3, a real LIR (SSA) layer, stack traces.
+Numeric locals, tight loops, and small local functions that only use numbers become raw machine code. Use `--no-infer` to turn that off when comparing or debugging.
 
-## Layout
+## Where things live
 
-    frontend/   lexer, parser, resolver, AST
-    backend/    IR emit and gen
-    compiler/   CLI driver
-    runtime/    C runtime
+    frontend/   lexer, parser, resolver, type inference, AST
+    backend/    LLVM IR helpers and code generation
+    compiler/   command line tool and build cache
+    runtime/    C runtime and standard library
     docs/       architecture notes
-    tests/      programs + .expected files (run with make test)
+    tests/      Lua programs and their expected output
+    examples/   a LÖVE game
 
-## Windows troubleshooting
-
-- `Cannot find file "uuid.lib"` or `"ws2_32.lib"`: OCaml cannot see the Visual Studio libraries.
-  `build.ps1` tries to load them. If it still fails, run `build.bat` from the
-  "x64 Native Tools Command Prompt for VS 2022" (Start menu).
-- `not digitally signed`: use `build.bat` and `tests\run.bat`.
+Run the tests with `tests\run.bat` on Windows or `make test` on Linux.
