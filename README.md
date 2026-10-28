@@ -86,4 +86,6 @@ Numeric locals, tight loops, and small local functions that only use numbers bec
     tests/      Lua programs and their expected output
     examples/   a LÖVE game
 
-Run the tests with `tests\run.bat` on Windows or `make test` on Linux.
+## Tests
+
+Run `tests\run.bat` on Windows or `make test` on Linux. That runs 23 small programs. On the Windows toolchain used here, `meta` and `typed` crash. They also crash with the original code, so this is not caused by the readability changes.
