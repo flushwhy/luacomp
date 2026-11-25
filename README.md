@@ -85,7 +85,7 @@ Numeric locals, tight loops, and small local functions that only use numbers bec
     docs/       architecture notes
     site/       static documentation site
     tests/      Lua programs and their expected output
-    examples/   a LÖVE game
+    examples/   LÖVE games (starfall and spaceforge)
 
 ## Website
 

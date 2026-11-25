@@ -1,0 +1,33 @@
+# Spaceforge: Rust Run
+
+A small sidescroller for the luacomp LÖVE runtime. You explore an alien surface, collect ore, dodge creatures, and reach the old gate at the end of the level.
+
+It uses real PNG images and sprite sheets. The four frames of the creature and six frames of the explorer are selected with `love.graphics.newQuad`, so this doubles as a sprite-sheet example.
+
+## Run it
+
+From this folder:
+
+    luacomp build main.lua -o rust-run --gui
+    rust-run.exe
+
+Or with real LÖVE 11.x:
+
+    love .
+
+Images are opened with paths like `assets/explorer.png`, so start the executable from this folder.
+
+## Controls
+
+- Left / right, or A / D: move
+- Space / up: jump
+- R: restart
+
+## Files
+
+    main.lua       game loop, physics, collisions, drawing
+    sprites.lua    loads images and builds quads
+    conf.lua       window title and size
+    assets/        backdrop and three sprite sheets
+
+The art is deliberately simple pixel art: rust-orange gear, teal moss, glowing ore, and ancient ruins, in the survival/crafting spirit of Spaceforge.
