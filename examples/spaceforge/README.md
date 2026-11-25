@@ -15,7 +15,7 @@ Or with real LÖVE 11.x:
 
     love .
 
-Images are opened with paths like `assets/explorer.png`, so start the executable from this folder.
+The loader checks `assets/...` from this folder and `examples/spaceforge/assets/...` from the repo root, so both starting locations work.
 
 ## Controls
 

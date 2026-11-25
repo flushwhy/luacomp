@@ -1,12 +1,22 @@
 local sprites = {}
 
+local function load_image(name)
+  local g = love.graphics
+  local paths = { "assets/" .. name, "examples/spaceforge/assets/" .. name }
+  for _, path in ipairs(paths) do
+    if love.filesystem.exists(path) then return g.newImage(path) end
+  end
+  print("Could not find " .. name .. ". Start the game from examples/spaceforge or the repo root.")
+  os.exit(1)
+end
+
 function sprites.load()
   local g = love.graphics
 
-  sprites.backdrop = g.newImage("assets/backdrop.png")
-  sprites.hero_sheet = g.newImage("assets/explorer.png")
-  sprites.tile_sheet = g.newImage("assets/terrain.png")
-  sprites.enemy_sheet = g.newImage("assets/creature.png")
+  sprites.backdrop = load_image("backdrop.png")
+  sprites.hero_sheet = load_image("explorer.png")
+  sprites.tile_sheet = load_image("terrain.png")
+  sprites.enemy_sheet = load_image("creature.png")
 
   sprites.hero_w = sprites.hero_sheet:getWidth() / 6
   sprites.hero_h = sprites.hero_sheet:getHeight()
