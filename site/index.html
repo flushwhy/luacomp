@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f3f0e8">
+  <meta name="theme-color" content="#090817">
   <meta name="description" content="luacomp turns Lua 5.4 or 5.1 into a native executable. A small compiler, a C runtime, and no virtual machine to ship.">
   <title>luacomp — Lua to native</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -34,26 +34,23 @@
         <div class="hero-copy">
           <span class="eyebrow">Lua to native, in one command</span>
           <h1>Turn Lua into a <span>native program.</span></h1>
-          <p class="lead">luacomp reads Lua 5.4 or Lua 5.1, writes LLVM IR, and links a small C runtime into one executable. It is a side/hobby research project and an early beta.</p>
+          <p class="lead">luacomp reads Lua 5.4 or Lua 5.1, writes LLVM IR, and links a small C runtime into one executable. It is a a FlushLabs research project and an early beta.</p>
           <div class="hero-actions">
             <a class="button primary" href="install.html">Get started</a>
             <a class="button" href="commands.html">See the commands</a>
           </div>
           <p class="hero-note"><strong>No virtual machine to ship.</strong> No engine required.</p>
         </div>
-        <div class="terminal-shell" aria-label="Example luacomp build output">
+        <div class="terminal-shell" aria-label="Example luacomp build command">
           <div class="terminal">
-            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">build session</span><span class="term-status">done</span></div>
+            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">build session</span><span class="term-status">EXPERIMENTAL</span></div>
             <div class="term-body mono">
               <div class="term-line"><span class="prompt">$</span> luacomp build game.lua -o game</div>
-              <div class="term-line term-output"><span class="term-comment">[luacomp]</span> parse:  1 files, 3 lines (0.00s)</div>
-              <div class="term-line term-output"><span class="term-comment">[luacomp]</span> analyze:  0 numeric locals, 0 numeric functions (0.00s)</div>
-              <div class="term-line term-output"><span class="term-comment">[luacomp]</span> emit IR:  5 KB of LLVM IR (0.00s)</div>
-              <div class="term-line term-output"><span class="term-comment">[luacomp]</span> runtime:  7 files (7 cached, 0 compiled) (0.00s)</div>
-              <div class="term-line term-output"><span class="term-comment">[luacomp]</span> link:  ThinLTO + lld (0.29s)</div>
-              <div class="term-line term-ok"><span class="term-comment">[luacomp]</span> ok  built game.exe (300 KB) in 0.33s</div>
+              <div class="term-line term-comment"># parse -&gt; resolve -&gt; infer -&gt; emit IR -&gt; link</div>
+              <div class="term-line term-output">Lua source in. Native executable out.</div>
+              <div class="term-line term-ok">No Lua VM to ship.</div>
             </div>
-            <div class="term-foot">First build is slower. After that, runtime objects are cached.</div>
+            <div class="term-foot">An illustrative command, not a captured build log.</div>
           </div>
         </div>
       </div>
@@ -75,7 +72,7 @@
             <span class="tag">BUILD</span>
             <h3>One command to an executable</h3>
             <p>Point it at a Lua file. Literal <code>require("name")</code> calls are found and bundled into the same program. The output is a normal executable for your platform.</p>
-            <span class="mini-code"><span class="prompt">$</span> luacomp build game.lua -o game<br><span class="term-comment">ok  built game.exe (300 KB) in 0.33s</span></span>
+            <span class="mini-code"><span class="prompt">$</span> luacomp build game.lua -o game<br></span>
           </article>
           <article class="card">
             <span class="tag">LUA</span>
@@ -90,7 +87,7 @@
           <article class="card">
             <span class="tag">LOVE</span>
             <h3>LÖVE games work</h3>
-            <p>Write a normal LÖVE game. A software renderer and a small audio mixer handle graphics, WAV, and OGG without extra DLLs.</p>
+            <p>Documented LÖVE 11.x support includes a small software renderer and WAV/OGG audio.</p>
           </article>
           <article class="card">
             <span class="tag">ERRORS</span>
@@ -235,7 +232,7 @@ make test</pre>
   </main>
 
   <footer><div class="wrap footer-inner">
-    <span>luacomp · side/hobby research project · early beta</span>
+    <span>luacomp · a FlushLabs research project · early beta</span>
     <nav class="footer-links" aria-label="Footer">
       <a href="index.html">Overview</a>
       <a href="install.html">Install</a>

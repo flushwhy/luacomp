@@ -4,3 +4,4 @@ _build/
 *.ll
 *.log
 *.raw
+.superdesign/
