@@ -83,8 +83,13 @@ Numeric locals, tight loops, and small local functions that only use numbers bec
     compiler/   command line tool and build cache
     runtime/    C runtime and standard library
     docs/       architecture notes
+    site/       static documentation site
     tests/      Lua programs and their expected output
     examples/   a LÖVE game
+
+## Website
+
+A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve that folder with any static file server.
 
 ## Tests
 

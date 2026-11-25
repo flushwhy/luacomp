@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f0e8">
+  <meta name="description" content="Build LÖVE games with luacomp: callbacks, graphics, audio, headless testing, and known gaps.">
+  <title>LÖVE — luacomp</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="index.html" aria-label="luacomp home"><span class="brand-mark">lc</span><span>luacomp</span></a>
+      <nav class="navlinks" aria-label="Main navigation">
+        <a href="index.html">Overview</a>
+        <a href="install.html">Install</a>
+        <a href="commands.html">Commands</a>
+        <a href="lua.html">Lua</a>
+        <a href="love.html" aria-current="page">LÖVE</a>
+        <a href="limits.html">Limits</a>
+      </nav>
+      <a class="nav-cta" href="../README.md">Project notes</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow">LÖVE games</span>
+          <h1>Write LÖVE. <span>Ship one file.</span></h1>
+          <p class="lead">luacomp recognizes games that mention <code>love.</code> and bundles a small LÖVE-compatible runtime. The same source still runs in real LÖVE 11.x.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="#callbacks">Callbacks</a>
+            <a class="button" href="#headless">Headless testing</a>
+          </div>
+          <p class="hero-note"><strong>Default dialect:</strong> Lua 5.1. Pass <code>--lua 5.4</code> if you need it.</p>
+        </div>
+        <div class="terminal-shell" aria-label="LÖVE game example">
+          <div class="terminal">
+            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">main.lua</span><span class="term-status">game</span></div>
+            <div class="term-body mono">
+              <div class="term-line"><span class="term-comment">function love.load()</span></div>
+              <div class="term-line">  player = { x = 400, y = 300 }</div>
+              <div class="term-line">end</div>
+              <div class="term-line"></div>
+              <div class="term-line"><span class="term-comment">function love.draw()</span></div>
+              <div class="term-line">  love.graphics.circle("fill", player.x, player.y, 12)</div>
+              <div class="term-line">end</div>
+            </div>
+            <div class="term-foot">Use <code>--gui</code> on Windows to hide the console.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="callbacks">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="kicker">Callbacks</div>
+          <h2>The usual LÖVE entry points.</h2>
+          <p class="prose">Define callbacks as normal Lua functions. The native runtime calls <code>love.load</code> once, then <code>love.update</code> and <code>love.draw</code> each frame.</p>
+        </div>
+        <div class="feature-layout">
+          <article class="card">
+            <span class="tag">LIFECYCLE</span>
+            <h3>load, update, draw, quit</h3>
+            <p><code>love.load(arg)</code> runs first. <code>love.update(dt)</code> receives a capped delta time. <code>love.draw()</code> draws into a software framebuffer.</p>
+          </article>
+          <article class="card">
+            <span class="tag">INPUT</span>
+            <h3>Keyboard, mouse, text</h3>
+            <p><code>keypressed</code>, <code>keyreleased</code>, <code>textinput</code>, <code>mousepressed</code>, <code>mousereleased</code>, <code>mousemoved</code>, and <code>wheelmoved</code>.</p>
+          </article>
+          <article class="card">
+            <span class="tag">CONFIG</span>
+            <h3>conf.lua</h3>
+            <p>A <code>conf.lua</code> beside <code>main.lua</code> is bundled and read before the game starts.</p>
+            <pre class="code-block">function love.conf(t)
+  t.window.title = "Starfall"
+  t.window.width = 800
+  t.window.height = 600
+end</pre>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section soft" id="graphics">
+      <div class="wrap split">
+        <div class="prose">
+          <div class="kicker">Graphics</div>
+          <h2>Drawn in software.</h2>
+          <p>The runtime keeps a 32-bit RGB framebuffer and presents it through a Win32 window. On other systems there is a headless backend used for scripted tests.</p>
+          <p>Supported calls include <code>setColor</code>, <code>clear</code>, <code>rectangle</code>, <code>circle</code>, <code>ellipse</code>, <code>line</code>, <code>polygon</code>, <code>points</code>, <code>print</code>, and <code>printf</code>. There is a transform stack for origin, translate, scale, and rotate.</p>
+          <p>Images use stb_image and nearest-neighbour sampling. Fonts use an embedded truetype font.</p>
+        </div>
+        <pre class="code-block"><span class="comment">-- change the canvas color</span>
+love.graphics.setBackgroundColor(0.08, 0.10, 0.12)
+
+<span class="comment">-- draw a rectangle</span>
+love.graphics.setColor(1, 0.6, 0.3)
+love.graphics.rectangle("fill", 40, 40, 120, 40)
+
+<span class="comment">-- draw text</span>
+love.graphics.print("score: " .. score, 40, 100)</pre>
+      </div>
+    </section>
+
+    <section class="section" id="audio">
+      <div class="wrap split reverse">
+        <div class="code-card">
+          <div class="terminal">
+            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">sound.lua</span></div>
+            <pre>local music = love.audio.newSource(
+  "music.ogg", "stream"
+)
+music:setLooping(true)
+music:play()
+
+local sfx = love.sound.newSoundData(4410, 44100, 16, 1)
+sfx:setSample(i, 0.25)</pre>
+          </div>
+        </div>
+        <div class="prose">
+          <div class="kicker">Audio</div>
+          <h2>WAV and OGG, mixed in software.</h2>
+          <p>The runtime decodes WAV and OGG into stereo 16-bit samples, then mixes up to 256 sources by frame. Volume, pitch, looping, seek, and source state are supported.</p>
+          <p>On Windows, output goes through waveOut. On the headless backend, <code>LOVE_AUDIO_DUMP</code> writes raw audio for tests.</p>
+          <p>MP3 and spatial audio are not supported.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section soft" id="headless">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="kicker">Headless testing</div>
+          <h2>Run a game without a window.</h2>
+          <p class="prose">On non-Windows systems the headless backend uses a fake clock and a fixed number of frames. It can replay scripted input and write a PPM screenshot.</p>
+        </div>
+        <pre class="code-block">LOVE_FRAMES=600 \
+LOVE_INPUT="space:10-200;left:50-90" \
+LOVE_SHOT=out.ppm \
+./game</pre>
+        <div class="note"><strong>Windows note:</strong> the headless backend and the LÖVE smoke tests are Linux-only. <code>tests\run.ps1</code> runs the plain Lua programs but skips the game and audio checks.</div>
+      </div>
+    </section>
+
+    <section class="section" id="gaps">
+      <div class="wrap split">
+        <div class="prose">
+          <div class="kicker">Gaps</div>
+          <h2>What the LÖVE layer leaves out.</h2>
+          <p>These are deliberate limits of the small runtime, not bugs in your game. The full list is on the limits page.</p>
+        </div>
+        <div class="steps">
+          <article class="step"><span class="step-num">01</span><div><h3>No canvas or shaders</h3><p><code>newCanvas</code> errors; shader calls are no-ops. There is no scissor or rotation for text.</p></div></article>
+          <article class="step"><span class="step-num">02</span><div><h3>No joystick or touch</h3><p>Those modules exist as stubs in the prelude.</p></div></article>
+          <article class="step"><span class="step-num">03</span><div><h3>No dynamic loading</h3><p><code>love.filesystem.load</code> errors in compiled games. Use literal <code>require</code> instead.</p></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="wrap">
+        <div class="kicker">Example</div>
+        <h2>There is a full game in the repo.</h2>
+        <p><code>examples/starfall</code> is a bullet-hell shooter built from required modules. It doubles as the headless integration test.</p>
+        <a class="button primary" href="limits.html">Read the limits</a>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="wrap footer-inner">
+    <span>luacomp · side/hobby research project · early beta</span>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="index.html">Overview</a>
+      <a href="install.html">Install</a>
+      <a href="commands.html">Commands</a>
+      <a href="lua.html">Lua</a>
+      <a href="love.html">LÖVE</a>
+      <a href="limits.html">Limits</a>
+    </nav>
+  </div></footer>
+</body>
+</html>

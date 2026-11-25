@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f0e8">
+  <meta name="description" content="Known limits of luacomp: language gaps, runtime gaps, LÖVE gaps, and test caveats.">
+  <title>Limits — luacomp</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="index.html" aria-label="luacomp home"><span class="brand-mark">lc</span><span>luacomp</span></a>
+      <nav class="navlinks" aria-label="Main navigation">
+        <a href="index.html">Overview</a>
+        <a href="install.html">Install</a>
+        <a href="commands.html">Commands</a>
+        <a href="lua.html">Lua</a>
+        <a href="love.html">LÖVE</a>
+        <a href="limits.html" aria-current="page">Limits</a>
+      </nav>
+      <a class="nav-cta" href="../README.md">Project notes</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow">Known limits</span>
+          <h1>What is not <span>there yet.</span></h1>
+          <p class="lead">luacomp is a side/hobby research project and an early beta. This page lists the corners that are deliberately unfinished so you can decide if it fits your idea.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="#language">Language</a>
+            <a class="button" href="#tests">Tests</a>
+          </div>
+        </div>
+        <div class="terminal-shell" aria-label="Limits summary">
+          <div class="terminal">
+            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">notes</span><span class="term-status">early beta</span></div>
+            <div class="term-body mono">
+              <div class="term-line term-comment">-- not implemented</div>
+              <div class="term-line">goto, load, dynamic require</div>
+              <div class="term-line">weak tables, __gc, stack traces</div>
+              <div class="term-line term-comment">-- LÖVE gaps</div>
+              <div class="term-line">canvas, shaders, scissor, mp3</div>
+              <div class="term-line term-comment">-- design</div>
+              <div class="term-line">conservative garbage collector</div>
+            </div>
+            <div class="term-foot">No production claims. Small experiments welcome.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="language">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="kicker">Language</div>
+          <h2>Things Lua can do that this cannot.</h2>
+          <p class="prose">Most core Lua works. These gaps are parser or runtime features that were left out on purpose.</p>
+        </div>
+        <div class="feature-layout">
+          <article class="card"><span class="tag">SYNTAX</span><h3>No goto or labels</h3><p>The parser rejects <code>goto</code> and labels instead of emitting broken code.</p></article>
+          <article class="card"><span class="tag">LOADING</span><h3>No load or dynamic require</h3><p>Only literal <code>require("name")</code> calls are bundled. You cannot load Lua text at runtime.</p></article>
+          <article class="card"><span class="tag">TABLES</span><h3>No weak tables or __gc</h3><p>The collector is conservative and does not implement weak modes or finalizers.</p></article>
+          <article class="card"><span class="tag">FILES</span><h3>No real file IO</h3><p><code>io.write</code> and <code>io.read</code> exist. Full file IO is not implemented.</p></article>
+          <article class="card"><span class="tag">DEBUG</span><h3>No stack traces</h3><p>Errors include a file and line when a site record exists, but there is no Lua stack traceback.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section soft" id="runtime">
+      <div class="wrap split">
+        <div class="prose">
+          <div class="kicker">Runtime and codegen</div>
+          <h2>Simple on purpose.</h2>
+          <p>There is no real SSA layer in the compiler. It emits textual LLVM IR from a small set of helpers and lets clang do the optimization.</p>
+          <p>The garbage collector scans the C stack, the shared result array, global roots, and suspended coroutine stacks. It can keep dead values alive by mistake, but it will not free live ones.</p>
+          <p>Coroutines use fibers on Windows and <code>ucontext</code> elsewhere. Values passed between coroutines go through a small transfer buffer.</p>
+        </div>
+        <div class="steps">
+          <article class="step"><span class="step-num">01</span><div><h3>Inference is narrow</h3><p>Only locals that provably hold numbers are unboxed. Everything else stays a tagged value.</p></div></article>
+          <article class="step"><span class="step-num">02</span><div><h3>Modules are compile-time</h3><p><code>package.preload</code> is filled before the program starts. There is no filesystem lookup at runtime.</p></div></article>
+          <article class="step"><span class="step-num">03</span><div><h3>Error text is exact</h3><p>Tests compare literal output, including float formatting and file/line prefixes.</p></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="love">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="kicker">LÖVE layer</div>
+          <h2>The small renderer has a ceiling.</h2>
+          <p class="prose">The LÖVE runtime is a software framebuffer and a software audio mixer. It covers a useful subset, not the whole API.</p>
+        </div>
+        <div class="command-grid">
+          <article class="command"><code>No canvas or shaders</code><p><code>newCanvas</code> errors; shader calls are no-ops. There is no scissor test.</p></article>
+          <article class="command"><code>No rotated text</code><p><code>graphics.print</code> ignores rotation. Shapes still respect the transform stack.</p></article>
+          <article class="command"><code>Nearest-neighbour images</code><p>Image and quad drawing does no filtering.</p></article>
+          <article class="command"><code>No alpha channel kept</code><p>The framebuffer stores 32-bit RGB values.</p></article>
+          <article class="command"><code>No mp3 or spatial audio</code><p>Only WAV and OGG decode. Sources have volume, pitch, and looping, but no 3D position.</p></article>
+          <article class="command"><code>No joystick or touch</code><p>Those modules exist as no-op stubs in the prelude.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section soft" id="tests">
+      <div class="wrap split reverse">
+        <div class="code-card">
+          <div class="terminal">
+            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">test run</span></div>
+            <pre>ok    arith
+ok    closures
+FAIL  meta
+FAIL  typed
+
+<span class="comment"># also fails on the untouched baseline</span></pre>
+          </div>
+        </div>
+        <div class="prose">
+          <div class="kicker">Known test issue</div>
+          <h2>Two programs crash on this Windows toolchain.</h2>
+          <p><code>tests\run.bat</code> compiles and runs 23 small programs. <code>meta</code> and <code>typed</code> exit with a crash code here.</p>
+          <p>The same crash happens when the original, unmodified code is built. It is not caused by the readability changes. This is recorded in the project README.</p>
+          <p>On Windows the test script also skips the LÖVE and audio smoke tests. Those live in <code>tests/run.sh</code> and run headless on Linux.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="wrap">
+        <div class="kicker">Still useful</div>
+        <h2>Small Lua programs work well.</h2>
+        <p>If your idea fits inside these limits, the workflow is short: write Lua, build, run. Start with the install guide.</p>
+        <a class="button primary" href="install.html">Open the install guide</a>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="wrap footer-inner">
+    <span>luacomp · side/hobby research project · early beta</span>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="index.html">Overview</a>
+      <a href="install.html">Install</a>
+      <a href="commands.html">Commands</a>
+      <a href="lua.html">Lua</a>
+      <a href="love.html">LÖVE</a>
+      <a href="limits.html">Limits</a>
+    </nav>
+  </div></footer>
+</body>
+</html>

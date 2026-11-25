@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f0e8">
+  <meta name="description" content="Install luacomp on Windows or Linux, then build your first native Lua program.">
+  <title>Install — luacomp</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="index.html" aria-label="luacomp home"><span class="brand-mark">lc</span><span>luacomp</span></a>
+      <nav class="navlinks" aria-label="Main navigation">
+        <a href="index.html">Overview</a>
+        <a href="install.html" aria-current="page">Install</a>
+        <a href="commands.html">Commands</a>
+        <a href="lua.html">Lua</a>
+        <a href="love.html">LÖVE</a>
+        <a href="limits.html">Limits</a>
+      </nav>
+      <a class="nav-cta" href="../README.md">Project notes</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow">Install</span>
+          <h1>Get the compiler. <span>Build once.</span></h1>
+          <p class="lead">You need OCaml, dune, clang, and lld. luacomp builds with one script, then caches the C runtime so later builds are quick.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="#windows">Windows steps</a>
+            <a class="button" href="#linux">Linux steps</a>
+          </div>
+        </div>
+        <div class="terminal-shell" aria-label="First build output">
+          <div class="terminal">
+            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">first build</span><span class="term-status">done</span></div>
+            <div class="term-body mono">
+              <div class="term-line"><span class="prompt">$</span> .\build.bat</div>
+              <div class="term-line term-output">built luacomp.exe</div>
+              <div class="term-line"><span class="prompt">$</span> .\luacomp.exe build hello.lua -o hello</div>
+              <div class="term-line term-output"><span class="term-comment">[luacomp]</span> runtime: 7 files (0 cached, 7 compiled)</div>
+              <div class="term-line term-ok">ok  built hello.exe</div>
+            </div>
+            <div class="term-foot">The first build compiles the runtime. Later builds reuse it.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="windows">
+      <div class="wrap split">
+        <div class="prose">
+          <div class="kicker">Windows</div>
+          <h2>PowerShell, in four lines.</h2>
+          <p>Install the UCRT build of LLVM-MinGW. Its number formatting matches Lua. Open a new terminal after installing so PATH picks up the tools.</p>
+          <div class="note"><strong>If the build cannot find Visual Studio libraries:</strong> run <code>build.bat</code> from the “x64 Native Tools Command Prompt for VS 2022”.</div>
+        </div>
+        <div>
+          <pre class="code-block">winget install --id=MartinStorsjo.LLVM-MinGW.UCRT -e
+winget install OCaml.opam
+opam install dune
+.\build.bat
+.\tests\run.bat</pre>
+          <p class="prose">The last line runs the test suite. Two programs, <code>meta</code> and <code>typed</code>, are known to crash on this toolchain; they also crash with the original code.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section soft" id="linux">
+      <div class="wrap split reverse">
+        <div class="code-card">
+          <div class="terminal">
+            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">terminal</span></div>
+            <pre>sudo apt install ocaml-nox ocaml-dune clang lld
+make
+make test</pre>
+          </div>
+        </div>
+        <div class="prose">
+          <div class="kicker">Linux</div>
+          <h2>Use the system toolchain.</h2>
+          <p>The Makefile builds the OCaml compiler with dune, then you can compile any Lua file. If lld is missing, luacomp falls back to a normal link and prints a warning.</p>
+          <a class="button" href="commands.html">See build flags</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="first-build">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="kicker">First build</div>
+          <h2>Read the progress lines.</h2>
+          <p class="prose">Each line names one stage. Word markers are used instead of symbols, so output stays readable in plain terminals.</p>
+        </div>
+        <div class="steps">
+          <article class="step"><span class="step-num">01</span><div><h3>parse</h3><p>How many files and lines were read.</p></div></article>
+          <article class="step"><span class="step-num">02</span><div><h3>analyze</h3><p>How many locals and functions got numeric types.</p></div></article>
+          <article class="step"><span class="step-num">03</span><div><h3>emit IR</h3><p>The size of the generated LLVM IR.</p></div></article>
+          <article class="step"><span class="step-num">04</span><div><h3>runtime</h3><p>How many C objects were cached or compiled.</p></div></article>
+          <article class="step"><span class="step-num">05</span><div><h3>link</h3><p>The linker used and the final executable size.</p></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section soft" id="cache">
+      <div class="wrap split">
+        <div class="prose">
+          <div class="kicker">Cache</div>
+          <h2>Where built objects live.</h2>
+          <p>Runtime sources are embedded in the compiler. On first use they are written to a cache folder and compiled once per source, flag set, and clang version.</p>
+          <p>Set <code>LUACOMP_CACHE</code> to move the folder.</p>
+        </div>
+        <div>
+          <pre class="code-block">Windows  %LOCALAPPDATA%\luacomp
+Linux    ~/.cache/luacomp</pre>
+          <p class="prose">Use <code>luacomp clean-cache</code> to delete the cache. The next build recreates it.</p>
+          <a class="button" href="commands.html">All commands</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="wrap">
+        <div class="kicker">Next step</div>
+        <h2>Compile something small.</h2>
+        <p>Try <code>luacomp build hello.lua -o hello</code>, then move on to the Lua guide or the LÖVE guide.</p>
+        <a class="button primary" href="lua.html">Read the Lua guide</a>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="wrap footer-inner">
+    <span>luacomp · side/hobby research project · early beta</span>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="index.html">Overview</a>
+      <a href="install.html">Install</a>
+      <a href="commands.html">Commands</a>
+      <a href="lua.html">Lua</a>
+      <a href="love.html">LÖVE</a>
+      <a href="limits.html">Limits</a>
+    </nav>
+  </div></footer>
+</body>
+</html>
