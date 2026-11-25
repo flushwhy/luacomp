@@ -1,8 +1,8 @@
 # Spaceforge: Rust Run
 
-A small sidescroller for the luacomp LÖVE runtime. You explore an alien surface, collect ore, dodge creatures, and reach the old gate at the end of the level.
+A small sidescroller for the luacomp LÖVE runtime. You cross three alien zones, collect ore, dodge creatures and acid pools, and reach each zone's old gate. A drone follows you and fires on its own.
 
-It uses real PNG images and sprite sheets. The four frames of the creature and six frames of the explorer are selected with `love.graphics.newQuad`, so this doubles as a sprite-sheet example.
+It uses real PNG images and sprite sheets. The four frames of the creature and six frames of the explorer are selected with `love.graphics.newQuad`, so this doubles as a sprite-sheet example. Multiple `require` modules, nested tables, and numeric loops also give the compiler a decent workout.
 
 ## Run it
 
@@ -26,6 +26,8 @@ The loader checks `assets/...` from this folder and `examples/spaceforge/assets/
 ## Files
 
     main.lua       game loop, physics, collisions, drawing
+    levels.lua     three zone definitions
+    drone.lua      follower, bolts, particles
     sprites.lua    loads images and builds quads
     conf.lua       window title and size
     assets/        backdrop and three sprite sheets
