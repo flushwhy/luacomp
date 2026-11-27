@@ -4,4 +4,5 @@ _build/
 *.ll
 *.log
 *.raw
+examples/bin/
 .superdesign/

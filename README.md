@@ -64,6 +64,8 @@ For headless testing on Linux:
 
 ## Command line examples
 
+To build every example, including the two games, run `examples\build.bat` or `examples\build.ps1` on Windows, or `sh examples/build.sh` on Linux and macOS. Executables land in `examples/bin/`.
+
 These read stdin or arguments and print to stdout:
 
     luacomp build examples\logstats\main.lua -o logstats
