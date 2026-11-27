@@ -62,6 +62,27 @@ For headless testing on Linux:
 
     LOVE_FRAMES=600 LOVE_INPUT="space:10-200;left:50-90" LOVE_SHOT=out.ppm ./game
 
+## Command line examples
+
+These read stdin or arguments and print to stdout:
+
+    luacomp build examples\logstats\main.lua -o logstats
+    type notes.log | logstats.exe
+
+    luacomp build examples\csvsum\main.lua -o csvsum
+    type sales.csv | csvsum.exe
+
+    luacomp build examples\markdown\main.lua -o outline
+    type notes.md | outline.exe
+
+    luacomp build examples\algorithms\main.lua -o algorithms
+    algorithms.exe
+
+    luacomp build examples\todo\main.lua -o todo
+    todo.exe add "buy milk" add "call Sam" done 1 list
+
+`logstats` counts log levels, `csvsum` totals a two-column CSV, `markdown` prints a heading outline, `algorithms` runs a sieve and quicksort with timings, and `todo` keeps a task list for one run. There is no file IO yet, so these tools read stdin or `arg`.
+
 ## What the language supports
 
 Most of core Lua: tables, metatables, closures, varargs, multiple returns, methods, generic `for`, `pcall`, `error`, coroutines, and `require` with a literal file name. Standard libraries: base, `coroutine`, `package`, `string`, `table`, `math`, basic `os`, `io.write`, `io.read`, and `bit` in 5.1 mode. A garbage collector is included.
@@ -85,7 +106,7 @@ Numeric locals, tight loops, and small local functions that only use numbers bec
     docs/       architecture notes
     site/       static documentation site
     tests/      Lua programs and their expected output
-    examples/   LÖVE games (starfall and spaceforge)
+    examples/   two LÖVE games and five command line examples
 
 ## Website
 
