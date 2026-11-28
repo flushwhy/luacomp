@@ -85,6 +85,16 @@ These read stdin or arguments and print to stdout:
 
 `logstats` counts log levels, `csvsum` totals a two-column CSV, `markdown` prints a heading outline, `algorithms` runs a sieve and quicksort with timings, and `todo` keeps a task list for one run. There is no file IO yet, so these tools read stdin or `arg`.
 
+## Real LÖVE GPU demo
+
+`demos/gpushader` is a fragment-shader demo for stock LÖVE 11.x. It checks a million fake AST nodes per frame on the GPU. It does not run under luacomp, which has no shaders or canvas.
+
+    love demos/gpushader
+
+## Stress example
+
+`examples/aststress` is a dungeon crawler with a generated 2,000-room world. It pushes IR size and link time; see its README before building it.
+
 ## What the language supports
 
 Most of core Lua: tables, metatables, closures, varargs, multiple returns, methods, generic `for`, `pcall`, `error`, coroutines, and `require` with a literal file name. Standard libraries: base, `coroutine`, `package`, `string`, `table`, `math`, basic `os`, `io.write`, `io.read`, and `bit` in 5.1 mode. A garbage collector is included.
@@ -108,7 +118,8 @@ Numeric locals, tight loops, and small local functions that only use numbers bec
     docs/       architecture notes
     site/       static documentation site
     tests/      Lua programs and their expected output
-    examples/   two LÖVE games and five command line examples
+    examples/   two LÖVE games, five CLI tools, one stress dungeon
+    demos/      stock-LÖVE-only demos (GPU shader search)
 
 ## Website
 
