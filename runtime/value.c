@@ -329,6 +329,25 @@ void lr_len(Value *r, const Value *a) {
   lr_error("attempt to get length of a %s value%s", lr_typename(a), desc_of(0, d, sizeof d));
 }
 
+static Value len_as_number(const Value *v) {
+  Value r;
+  lr_len(&r, v);
+  if (!is_num(&r)) lr_error("'for' limit must be a number");
+  return r;
+}
+
+int64_t lr_len_i(const Value *v) {
+  if (v->tag == T_TABLE && !v->v.t->meta) return table_len(v->v.t);
+  Value r = len_as_number(v);
+  return r.tag == T_INT ? r.v.i : (int64_t)r.v.d;
+}
+
+double lr_len_d(const Value *v) {
+  if (v->tag == T_TABLE && !v->v.t->meta) return (double)table_len(v->v.t);
+  Value r = len_as_number(v);
+  return tofl(&r);
+}
+
 /* ---------- bitwise (5.4) ---------- */
 
 static int64_t to_bits(const Value *v) {

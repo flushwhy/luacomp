@@ -147,6 +147,8 @@ extern Site *lr_site;
 const char *lr_where(char *buf, size_t cap);
 void lr_index(Value *dst, const Value *obj, const Value *key);
 void lr_setindex(const Value *obj, const Value *key, const Value *val);
+int64_t lr_len_i(const Value *v);
+double lr_len_d(const Value *v);
 NORETURN void lr_throw(Value v);
 NORETURN void lr_error(const char *fmt, ...);
 

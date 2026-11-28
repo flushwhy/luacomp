@@ -127,7 +127,9 @@ A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve 
 
 ## Tests
 
-Run `tests\run.bat` on Windows or `make test` on Linux. That runs 24 small programs. On the Windows toolchain used here, `meta` and `typed` crash.
+Run `tests\run.ps1` on Windows or `make test` on Linux. That runs 28 small programs. On the Windows toolchain used here, `meta` and `typed` crash.
+
+`tests\bench.ps1` runs plain-Lua workloads through luacomp, stock Lua, and LuaJIT when available. Set `LUA` or `LUAJIT` to point at alternate interpreters.
 
 ## License
 

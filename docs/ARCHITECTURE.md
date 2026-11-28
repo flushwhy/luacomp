@@ -13,7 +13,7 @@ luacomp is a small pipeline. Each step hands a simpler form to the next one.
 3. `frontend/resolve.ml` decides what each name means: a local, an upvalue, a static local function, or a global. Captured locals are put in boxes.
 4. `frontend/infer.ml` guesses which locals only hold numbers. Those locals use raw machine values instead of boxed Lua values.
 5. `backend/bake.ml` serializes fully literal table constructors into compact blobs. The runtime rebuilds them with `lr_table_from_data`; anything with a call, function, or other dynamic expression keeps the normal constructor path.
-6. `backend/emit.ml` and `backend/gen.ml` write LLVM IR. Most operations call the C runtime. Numeric operations can become plain LLVM instructions.
+6. `backend/emit.ml` and `backend/gen.ml` write LLVM IR. Most operations call the C runtime. Numeric operations can become plain LLVM instructions. Integer table reads/writes, literal string fields, and `#table` loop limits use guarded IR fast paths that fall back to the runtime whenever a metatable, miss, or non-table value makes the fast path invalid.
 7. `backend/codegen.ml` assembles the IR into one module and emits the program entry point.
 8. `compiler/build.ml` compiles the runtime, links everything with clang and lld, and caches the results.
 
@@ -31,7 +31,7 @@ Globals live in one table. Each global name also has a small cache, so repeated 
 
 Inference is deliberately narrow. It only tracks local numbers.
 
-A local that is only ever assigned integers becomes an `i64`. A local that is only ever assigned floats becomes a `double`. Captured locals, parameters of ordinary functions, and values read from tables stay boxed. `Gt` and other comparisons on typed locals become plain LLVM comparisons. Numeric `for` loops become plain counter loops.
+A local that is only ever assigned integers becomes an `i64`. A local that is only ever assigned floats becomes a `double`. Captured locals, parameters of ordinary functions, and values read from tables stay boxed. `Gt` and other comparisons on typed locals become plain LLVM comparisons. Numeric `for` loops become plain counter loops. A static numeric function call whose result is unused skips boxing the result. A loop limit of the form `#table` can use a raw integer length when the object is a plain table at runtime; otherwise the generic loop path preserves `__len`.
 
 `--no-infer` disables all of this. That is the easiest way to compare output or debug a codegen problem.
 

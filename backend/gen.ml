@@ -62,7 +62,7 @@ let rec expr fn_state (e : expr) : string =
     let key = expr fn_state k in
     let r = new_slot fn_state in
     set_site fn_state l (describe o) None;
-    ins fn_state "call void @lr_getfield(ptr %s, ptr %s, ptr %s)" r obj key;
+    table_get_str fn_state obj key r;
     r
   | Index (o, k, l) when numeric fn_state k ->
     let obj = expr fn_state o in
@@ -70,7 +70,7 @@ let rec expr fn_state (e : expr) : string =
     let r = new_slot fn_state in
     set_site fn_state l (describe o) None;
     (match ty_of fn_state k with
-     | Infer.TInt -> ins fn_state "call void @lr_geti(ptr %s, ptr %s, i64 %s)" r obj kv
+     | Infer.TInt -> table_get_i fn_state obj kv r
      | _ -> ins fn_state "call void @lr_getd(ptr %s, ptr %s, double %s)" r obj kv);
     r
   | Index (o, k, l) ->
@@ -254,33 +254,40 @@ and call_with fn_state callee first args line desc =
        n callee arr k multi_result.extra multi_result.count);
   n
 
-and call_raw fn_state e =
+and typed_static_call fn_state e =
   match e with
   | Call (f, args, l)
     when (match static_fid fn_state f with
           | Some fid -> Infer.sig_of_fid fn_state.module_state.infer fid <> None
           | None -> false) ->
-    let r, return_type = typed_call fn_state f args l in
+    Some (typed_call fn_state f args l)
+  | _ -> None
+
+and call_raw fn_state e =
+  match typed_static_call fn_state e with
+  | Some (r, return_type) ->
     let boxed = box_typed fn_state return_type r in
     let rp = reg fn_state in
     ins fn_state "%s = load ptr, ptr @lr_R" rp;
     copy fn_state rp boxed;
     "1"
-  | Call (f, args, l) ->
-    (match static_fid fn_state f with
-     | Some fid when snd (split_multi args) = None ->
-       let arr, k = fill_args fn_state None args in
-       let n = reg fn_state in
-       ins fn_state "%s = call i32 %s(ptr %s, ptr %s, i32 %d)" n (fname fid) (func_closure fn_state fid) arr k;
-       n
-     | _ -> let callee = expr fn_state f in call_with fn_state callee None args l (describe f))
-  | MethCall (o, name, args, l) ->
-    let obj = expr fn_state o in
-    let callee = new_slot fn_state in
-    set_site fn_state l (describe o) None;
-    ins fn_state "call void @lr_index(ptr %s, ptr %s, ptr %s)" callee obj (key_const fn_state.module_state name);
-    call_with fn_state callee (Some obj) args l (Some (sprintf "method '%s'" name))
-  | _ -> failwith "internal error: not a call"
+  | None ->
+    (match e with
+     | Call (f, args, l) ->
+       (match static_fid fn_state f with
+        | Some fid when snd (split_multi args) = None ->
+          let arr, k = fill_args fn_state None args in
+          let n = reg fn_state in
+          ins fn_state "%s = call i32 %s(ptr %s, ptr %s, i32 %d)" n (fname fid) (func_closure fn_state fid) arr k;
+          n
+        | _ -> let callee = expr fn_state f in call_with fn_state callee None args l (describe f))
+     | MethCall (o, name, args, l) ->
+       let obj = expr fn_state o in
+       let callee = new_slot fn_state in
+       set_site fn_state l (describe o) None;
+       ins fn_state "call void @lr_index(ptr %s, ptr %s, ptr %s)" callee obj (key_const fn_state.module_state name);
+       call_with fn_state callee (Some obj) args l (Some (sprintf "method '%s'" name))
+     | _ -> failwith "internal error: not a call")
 
 and func_closure fn_state fid =
   ignore (func_const fn_state.module_state fid);
@@ -333,6 +340,171 @@ and table_ctor fn_state fields =
   in
   go fields;
   v
+
+(* ---- guarded table access ---- *)
+
+and plain_table_check fn_state objv tab body slow =
+  let otag = tag_of fn_state objv in
+  let istable = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 5" istable otag;
+  term fn_state "br i1 %s, label %%%s, label %%%s" istable tab slow;
+  label fn_state tab;
+  let tp = ptr_payload fn_state objv in
+  let mp = reg fn_state in
+  ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 56" mp tp;
+  let meta = reg fn_state in
+  ins fn_state "%s = load ptr, ptr %s" meta mp;
+  let nometa = reg fn_state in
+  ins fn_state "%s = icmp eq ptr %s, null" nometa meta;
+  term fn_state "br i1 %s, label %%%s, label %%%s" nometa body slow;
+  tp
+
+and array_slot fn_state tp k =
+  let arr = reg fn_state in
+  ins fn_state "%s = load ptr, ptr %s" arr tp;
+  let km = reg fn_state in
+  ins fn_state "%s = sub i64 %s, 1" km k;
+  let p = reg fn_state in
+  ins fn_state "%s = getelementptr inbounds %%V, ptr %s, i64 %s" p arr km;
+  p
+
+and array_in_range fn_state tp k =
+  let alen = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" alen (offset_ptr fn_state tp 8);
+  let ge = reg fn_state in
+  ins fn_state "%s = icmp sge i64 %s, 1" ge k;
+  let le = reg fn_state in
+  ins fn_state "%s = icmp sle i64 %s, %s" le k alen;
+  let both = reg fn_state in
+  ins fn_state "%s = and i1 %s, %s" both ge le;
+  both
+
+and table_get_i fn_state obj k dst =
+  let n = fresh fn_state in
+  let tab = sprintf "Lgtab%d" n and body = sprintf "Lgbody%d" n
+  and found = sprintf "Lgfound%d" n and slow = sprintf "Lgslow%d" n and join = sprintf "Lgjoin%d" n in
+  let tp = plain_table_check fn_state obj tab body slow in
+  label fn_state body;
+  let inside = array_in_range fn_state tp k in
+  term fn_state "br i1 %s, label %%%s, label %%%s" inside found slow;
+  label fn_state found;
+  let p = array_slot fn_state tp k in
+  let v = reg fn_state in
+  ins fn_state "%s = load %%V, ptr %s" v p;
+  ins fn_state "store %%V %s, ptr %s" v dst;
+  term fn_state "br label %%%s" join;
+  label fn_state slow;
+  ins fn_state "call void @lr_geti(ptr %s, ptr %s, i64 %s)" dst obj k;
+  term fn_state "br label %%%s" join;
+  label fn_state join
+
+and table_set_i fn_state obj k v =
+  let n = fresh fn_state in
+  let tab = sprintf "Lstabb%d" n and body = sprintf "Lsbody%d" n
+  and found = sprintf "Sfound%d" n and slow = sprintf "Lsslow%d" n and join = sprintf "Lsjoin%d" n in
+  let tp = plain_table_check fn_state obj tab body slow in
+  label fn_state body;
+  let inside = array_in_range fn_state tp k in
+  term fn_state "br i1 %s, label %%%s, label %%%s" inside found slow;
+  label fn_state found;
+  let p = array_slot fn_state tp k in
+  let tmp = reg fn_state in
+  ins fn_state "%s = load %%V, ptr %s" tmp v;
+  ins fn_state "store %%V %s, ptr %s" tmp p;
+  term fn_state "br label %%%s" join;
+  label fn_state slow;
+  ins fn_state "call void @lr_seti(ptr %s, i64 %s, ptr %s)" obj k v;
+  term fn_state "br label %%%s" join;
+  label fn_state join
+
+and table_get_str fn_state obj key dst =
+  let n = fresh fn_state in
+  let tab = sprintf "Lgstab%d" n and body = sprintf "Lgsbody%d" n
+  and probe = sprintf "Lgsprobe%d" n and cmp = sprintf "LGscmp%d" n
+  and found = sprintf "Lgsfound%d" n and slow = sprintf "Lgsslow%d" n and join = sprintf "Lgsjoin%d" n in
+  let tp = plain_table_check fn_state obj tab body slow in
+  label fn_state body;
+  let node = reg fn_state in
+  let lhash = reg fn_state in
+  let nsize = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" nsize (offset_ptr fn_state tp 32);
+  let nonzero = reg fn_state in
+  ins fn_state "%s = icmp ne i64 %s, 0" nonzero nsize;
+  term fn_state "br i1 %s, label %%%s, label %%%s" nonzero probe slow;
+  label fn_state probe;
+  let hn = reg fn_state and hk = reg fn_state and mask = reg fn_state and ix = reg fn_state
+  and scaled = reg fn_state and nodes = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" hn (offset_ptr fn_state tp 32);
+  ins fn_state "%s = load ptr, ptr %s" nodes (offset_ptr fn_state tp 24);
+  let lstr = ptr_payload fn_state key in
+  ins fn_state "%s = load i64, ptr %s" hk (offset_ptr fn_state lstr 8);
+  ins fn_state "%s = sub i64 %s, 1" mask hn;
+  ins fn_state "%s = and i64 %s, %s" ix hk mask;
+  ins fn_state "%s = mul i64 %s, 32" scaled ix;
+  ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 %s" node nodes scaled;
+  let kt = tag_of_node fn_state node in
+  let isstr = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 4" isstr kt;
+  term fn_state "br i1 %s, label %%%s, label %%%s" isstr cmp slow;
+  label fn_state cmp;
+  let kp = reg fn_state in
+  ins fn_state "%s = load ptr, ptr %s" kp (offset_ptr fn_state node 8);
+  let same = reg fn_state in
+  ins fn_state "%s = icmp eq ptr %s, %s" same kp lstr;
+  term fn_state "br i1 %s, label %%%s, label %%%s" same found slow;
+  label fn_state found;
+  let v = reg fn_state in
+  ins fn_state "%s = load %%V, ptr %s" v (offset_ptr fn_state node 16);
+  ins fn_state "store %%V %s, ptr %s" v dst;
+  term fn_state "br label %%%s" join;
+  label fn_state slow;
+  ins fn_state "call void @lr_getfield(ptr %s, ptr %s, ptr %s)" dst obj key;
+  term fn_state "br label %%%s" join;
+  label fn_state join
+
+and table_set_str fn_state obj key v =
+  let n = fresh fn_state in
+  let tab = sprintf "Lsstab%d" n and body = sprintf "Lssbody%d" n
+  and probe = sprintf "Lssprobe%d" n and cmp = sprintf "LSscmp%d" n
+  and found = sprintf "Lssfound%d" n and slow = sprintf "Lssslow%d" n and join = sprintf "Lssjoin%d" n in
+  let tp = plain_table_check fn_state obj tab body slow in
+  label fn_state body;
+  let node = reg fn_state in
+  let nsize = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" nsize (offset_ptr fn_state tp 32);
+  let nonzero = reg fn_state in
+  ins fn_state "%s = icmp ne i64 %s, 0" nonzero nsize;
+  term fn_state "br i1 %s, label %%%s, label %%%s" nonzero probe slow;
+  label fn_state probe;
+  let hn = reg fn_state and hk = reg fn_state and mask = reg fn_state and ix = reg fn_state
+  and scaled = reg fn_state and nodes = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" hn (offset_ptr fn_state tp 32);
+  ins fn_state "%s = load ptr, ptr %s" nodes (offset_ptr fn_state tp 24);
+  let lstr = ptr_payload fn_state key in
+  ins fn_state "%s = load i64, ptr %s" hk (offset_ptr fn_state lstr 8);
+  ins fn_state "%s = sub i64 %s, 1" mask hn;
+  ins fn_state "%s = and i64 %s, %s" ix hk mask;
+  ins fn_state "%s = mul i64 %s, 32" scaled ix;
+  ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 %s" node nodes scaled;
+  let kt = tag_of_node fn_state node in
+  let isstr = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 4" isstr kt;
+  term fn_state "br i1 %s, label %%%s, label %%%s" isstr cmp slow;
+  label fn_state cmp;
+  let kp = reg fn_state in
+  ins fn_state "%s = load ptr, ptr %s" kp (offset_ptr fn_state node 8);
+  let same = reg fn_state in
+  ins fn_state "%s = icmp eq ptr %s, %s" same kp lstr;
+  term fn_state "br i1 %s, label %%%s, label %%%s" same found slow;
+  label fn_state found;
+  let tmp = reg fn_state in
+  ins fn_state "%s = load %%V, ptr %s" tmp v;
+  ins fn_state "store %%V %s, ptr %s" tmp (offset_ptr fn_state node 16);
+  term fn_state "br label %%%s" join;
+  label fn_state slow;
+  ins fn_state "call void @lr_setfield(ptr %s, ptr %s, ptr %s)" obj key v;
+  term fn_state "br label %%%s" join;
+  label fn_state join
 
 (* ---- value lists ---- *)
 
@@ -392,10 +564,10 @@ let store_lvalue fn_state lv v =
     ins fn_state "call void @lr_setindex(ptr %s, ptr %s, ptr %s)" o k v
   | LField (o, k, l, d) ->
     set_site fn_state l d None;
-    ins fn_state "call void @lr_setfield(ptr %s, ptr %s, ptr %s)" o k v
+    table_set_str fn_state o k v
   | LNum (o, k, ty, l, d) ->
     set_site fn_state l d None;
-    if ty = Infer.TInt then ins fn_state "call void @lr_seti(ptr %s, i64 %s, ptr %s)" o k v
+    if ty = Infer.TInt then table_set_i fn_state o k v
     else ins fn_state "call void @lr_setd(ptr %s, double %s, ptr %s)" o k v
   | LVar r ->
     (match r.res with
@@ -428,7 +600,10 @@ let rec stmt fn_state = function
     let lvalues = List.map (prep_lvalue fn_state ~dup:true) targets in
     let vals = explist fn_state exprs (List.length targets) in
     List.iter2 (store_lvalue fn_state) lvalues vals
-  | CallStmt e -> ignore (call_raw fn_state e)
+  | CallStmt e ->
+    (match typed_static_call fn_state e with
+     | Some _ -> ()
+     | None -> ignore (call_raw fn_state e))
   | If (clauses, els) -> if_stmt fn_state clauses els
   | While (c, b) -> while_stmt fn_state c b
   | Repeat (b, c) -> repeat_stmt fn_state b c
@@ -521,17 +696,150 @@ and literal_step = function
   | Some (Float f) when f <> 0.0 -> Some (`F f)
   | _ -> None
 
+and int_loop_reg fn_state d s0 lim k b =
+  let n = fresh fn_state in
+  let chk = sprintf "Lchk%d" n and prep = sprintf "Lprep%d" n and body = sprintf "Lbody%d" n
+  and stp = sprintf "Lstep%d" n and cont = sprintf "Lcont%d" n and fin = sprintf "Lend%d" n in
+  let idx = alloca_raw fn_state "i64" and cnt = alloca_raw fn_state "i64" in
+  label fn_state chk;
+  let empty = reg fn_state in
+  let up = Int64.compare k 0L > 0 in
+  ins fn_state "%s = icmp %s i64 %s, %s" empty (if up then "sgt" else "slt") s0 lim;
+  term fn_state "br i1 %s, label %%%s, label %%%s" empty fin prep;
+  label fn_state prep;
+  let diff = reg fn_state and c0 = reg fn_state in
+  if up then ins fn_state "%s = sub i64 %s, %s" diff lim s0 else ins fn_state "%s = sub i64 %s, %s" diff s0 lim;
+  ins fn_state "%s = udiv i64 %s, %Lu" c0 diff (if up then k else Int64.neg k);
+  ins fn_state "store i64 %s, ptr %s" c0 cnt;
+  ins fn_state "store i64 %s, ptr %s" s0 idx;
+  label fn_state body;
+  let cur = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" cur idx;
+  set_loop_var fn_state d Infer.TInt cur;
+  loop_body fn_state fin b;
+  label fn_state stp;
+  let c = reg fn_state and z = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" c cnt;
+  ins fn_state "%s = icmp eq i64 %s, 0" z c;
+  term fn_state "br i1 %s, label %%%s, label %%%s" z fin cont;
+  label fn_state cont;
+  let c1 = reg fn_state and i0 = reg fn_state and i1 = reg fn_state in
+  ins fn_state "%s = sub i64 %s, 1" c1 c;
+  ins fn_state "store i64 %s, ptr %s" c1 cnt;
+  ins fn_state "%s = load i64, ptr %s" i0 idx;
+  ins fn_state "%s = add i64 %s, %Ld" i1 i0 k;
+  ins fn_state "store i64 %s, ptr %s" i1 idx;
+  term fn_state "br label %%%s" body;
+  label fn_state fin
+
+and float_loop_reg fn_state d s0 lim k b =
+  let n = fresh fn_state in
+  let lcond = sprintf "Lcond%d" n and body = sprintf "Lbody%d" n
+  and stp = sprintf "Lstep%d" n and fin = sprintf "Lend%d" n in
+  let idx = alloca_raw fn_state "double" in
+  let step_lit = sprintf "0x%016Lx" (Int64.bits_of_float k) in
+  ins fn_state "store double %s, ptr %s" s0 idx;
+  label fn_state lcond;
+  let cur = reg fn_state and ok = reg fn_state in
+  ins fn_state "%s = load double, ptr %s" cur idx;
+  ins fn_state "%s = fcmp %s double %s, %s" ok (if k > 0.0 then "ole" else "oge") cur lim;
+  term fn_state "br i1 %s, label %%%s, label %%%s" ok body fin;
+  label fn_state body;
+  set_loop_var fn_state d Infer.TFlt cur;
+  loop_body fn_state fin b;
+  label fn_state stp;
+  let i0 = reg fn_state and i1 = reg fn_state in
+  ins fn_state "%s = load double, ptr %s" i0 idx;
+  ins fn_state "%s = fadd double %s, %s" i1 i0 step_lit;
+  ins fn_state "store double %s, ptr %s" i1 idx;
+  term fn_state "br label %%%s" lcond;
+  label fn_state fin
+
 and num_for fn_state d start stop step b line =
+  match stop with
+  | Un (Len, obj, _) -> len_for fn_state d start obj step b line
+  | _ ->
+    let info = fn_state.module_state.infer in
+    set_site fn_state line None None;
+    let lty = Infer.loop_ty info start step in
+    let lit = if step = None then Some (if !Lexer.lua51 then `F 1.0 else `I 1L) else literal_step step in
+    match (lty, lit) with
+    | Infer.TInt, Some (`I k) -> int_loop fn_state d start stop k b
+    | Infer.TFlt, Some lit when numeric fn_state start ->
+      let k = match lit with `I k -> Int64.to_float k | `F f -> f in
+      float_loop fn_state d start stop k b
+    | _ -> generic_loop fn_state d start stop step b
+
+and len_for fn_state d start obj step b line =
   let info = fn_state.module_state.infer in
   set_site fn_state line None None;
   let lty = Infer.loop_ty info start step in
   let lit = if step = None then Some (if !Lexer.lua51 then `F 1.0 else `I 1L) else literal_step step in
   match (lty, lit) with
-  | Infer.TInt, Some (`I k) -> int_loop fn_state d start stop k b
-  | Infer.TFlt, Some lit when numeric fn_state start ->
+  | (Infer.TInt | Infer.TFlt), Some lit ->
+    let n = fresh fn_state in
+    let tab = sprintf "Ltab%d" n and fast = sprintf "Lfast%d" n
+    and slow = sprintf "Lslow%d" n and join = sprintf "Llenend%d" n in
+    let startv = copy_tmp fn_state (expr fn_state start) in
+    let objv = copy_tmp fn_state (expr fn_state obj) in
+    let stepv =
+      match step with
+      | Some s -> copy_tmp fn_state (expr fn_state s)
+      | None ->
+        let p = new_slot fn_state in
+        if !Lexer.lua51 then set_tagged fn_state p 3 "double" "0x3FF0000000000000"
+        else set_tagged fn_state p 2 "i64" "1";
+        p
+    in
+    let want_tag = if lty = Infer.TInt then 2L else 3L in
+    let stag = tag_of fn_state startv in
+    let sc = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, %Ld" sc stag want_tag;
+    let okc = ref sc in
+    (match step with
+     | None -> ()
+     | Some _ ->
+       let stg = tag_of fn_state stepv in
+       let stc = reg fn_state in
+       ins fn_state "%s = icmp eq i64 %s, %Ld" stc stg want_tag;
+       let both = reg fn_state in
+       ins fn_state "%s = and i1 %s, %s" both !okc stc;
+       okc := both);
+    let otag = tag_of fn_state objv in
+    let istable = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 5" istable otag;
+    let allok = reg fn_state in
+    ins fn_state "%s = and i1 %s, %s" allok !okc istable;
+    term fn_state "br i1 %s, label %%%s, label %%%s" allok tab slow;
+    label fn_state tab;
+    let tp = ptr_payload fn_state objv in
+    let mp = reg fn_state in
+    ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 56" mp tp;
+    let meta = reg fn_state in
+    ins fn_state "%s = load ptr, ptr %s" meta mp;
+    let nometa = reg fn_state in
+    ins fn_state "%s = icmp eq ptr %s, null" nometa meta;
+    term fn_state "br i1 %s, label %%%s, label %%%s" nometa fast slow;
+    label fn_state fast;
+    let s0 = if lty = Infer.TInt then i64_payload fn_state startv else dbl_payload fn_state startv in
+    let lim = reg fn_state in
     let k = match lit with `I k -> Int64.to_float k | `F f -> f in
-    float_loop fn_state d start stop k b
-  | _ -> generic_loop fn_state d start stop step b
+    (match lty with
+     | Infer.TInt ->
+       let ik = match lit with `I k -> k | `F f -> Int64.of_float f in
+       ins fn_state "%s = call i64 @lr_len_i(ptr %s)" lim objv;
+       int_loop_reg fn_state d s0 lim ik b
+     | _ ->
+       ins fn_state "%s = call double @lr_len_d(ptr %s)" lim objv;
+       float_loop_reg fn_state d s0 lim k b);
+    term fn_state "br label %%%s" join;
+    label fn_state slow;
+    let stopv = new_slot fn_state in
+    ins fn_state "call void @lr_len(ptr %s, ptr %s)" stopv objv;
+    generic_loop_slots fn_state d startv stopv stepv b;
+    term fn_state "br label %%%s" join;
+    label fn_state join
+  | _ -> generic_loop fn_state d start (Un (Len, obj, line)) step b
 
 and int_loop fn_state d start stop k b =
   let n = fresh fn_state in
@@ -614,18 +922,10 @@ and float_loop fn_state d start stop k b =
   term fn_state "br label %%%s" lcond;
   label fn_state fin
 
-and generic_loop fn_state d start stop step b =
+and generic_loop_slots fn_state d idx lim st b =
   let n = fresh fn_state in
   let lcond = sprintf "Lcond%d" n and body = sprintf "Lbody%d" n
   and stp = sprintf "Lstep%d" n and fin = sprintf "Lend%d" n in
-  let idx = new_slot fn_state and lim = new_slot fn_state and st = new_slot fn_state in
-  copy fn_state idx (expr fn_state start);
-  copy fn_state lim (expr fn_state stop);
-  (match step with
-   | Some s -> copy fn_state st (expr fn_state s)
-   | None ->
-     if !Lexer.lua51 then set_tagged fn_state st 3 "double" "0x3FF0000000000000"
-     else set_tagged fn_state st 2 "i64" "1");
   ins fn_state "call void @lr_for_prep(ptr %s, ptr %s, ptr %s)" idx lim st;
   label fn_state lcond;
   let ok = reg fn_state and okb = reg fn_state in
@@ -639,6 +939,17 @@ and generic_loop fn_state d start stop step b =
   ins fn_state "call void @lr_for_step(ptr %s, ptr %s)" idx st;
   term fn_state "br label %%%s" lcond;
   label fn_state fin
+
+and generic_loop fn_state d start stop step b =
+  let idx = new_slot fn_state and lim = new_slot fn_state and st = new_slot fn_state in
+  copy fn_state idx (expr fn_state start);
+  copy fn_state lim (expr fn_state stop);
+  (match step with
+   | Some s -> copy fn_state st (expr fn_state s)
+   | None ->
+     if !Lexer.lua51 then set_tagged fn_state st 3 "double" "0x3FF0000000000000"
+     else set_tagged fn_state st 2 "i64" "1");
+  generic_loop_slots fn_state d idx lim st b
 
 and gen_for fn_state decls exprs b line =
   if List.length decls <= 2 then gen_for_fast fn_state decls exprs b line else gen_for_generic fn_state decls exprs b line

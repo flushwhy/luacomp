@@ -91,6 +91,40 @@ let copy_tmp fn_state src =
   copy fn_state t src;
   t
 
+let tag_of fn_state p =
+  let fp = field fn_state p 0 in
+  let r = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" r fp;
+  r
+
+let ptr_payload fn_state p =
+  let fp = field fn_state p 1 in
+  let r = reg fn_state in
+  ins fn_state "%s = load ptr, ptr %s" r fp;
+  r
+
+let i64_payload fn_state p =
+  let fp = field fn_state p 1 in
+  let r = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" r fp;
+  r
+
+let dbl_payload fn_state p =
+  let fp = field fn_state p 1 in
+  let r = reg fn_state in
+  ins fn_state "%s = load double, ptr %s" r fp;
+  r
+
+let offset_ptr fn_state p off =
+  let r = reg fn_state in
+  ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 %d" r p off;
+  r
+
+let tag_of_node fn_state p =
+  let r = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" r p;
+  r
+
 let truthy fn_state p =
   let t = reg fn_state and u = reg fn_state in
   ins fn_state "%s = call i32 @lr_truthy(ptr %s)" t p;

@@ -49,6 +49,8 @@ let declarations =
    @lr_site = external global ptr\n\
    declare i64 @lr_forlimit(ptr, i64, ptr)\n\
    declare double @lr_forlimit_d(ptr)\n\
+    declare i64 @lr_len_i(ptr)\n\
+    declare double @lr_len_d(ptr)\n\
    declare i64 @lr_idiv_i(i64, i64)\n\
    declare i64 @lr_mod_i(i64, i64)\n\
    declare double @lr_mod_f(double, double)\n\
