@@ -38,7 +38,7 @@ Other commands:
 
 Build progress has a plain mode: use `--plain`, set `NO_COLOR=1`, or set `LUACOMP_ASCII=1` if symbols look wrong. Use `--verbose` to see every clang command.
 
-The first build takes about 7 seconds. Later builds are faster because runtime objects and linker work are cached. The cache lives in `%LOCALAPPDATA%\luacomp` on Windows and `~/.cache/luacomp` elsewhere. Set `LUACOMP_CACHE` to move it.
+The first build takes a few seconds. Later builds are faster because runtime objects and final executables are cached; an unchanged rebuild only parses the Lua and copies the cached program. Static literal tables are also baked into compact data before IR generation, which greatly reduces clang and lld work. The cache lives in `%LOCALAPPDATA%\luacomp` on Windows and `~/.cache/luacomp` elsewhere. Set `LUACOMP_CACHE` to move it, or `LUACOMP_NO_CACHE=1` to bypass the executable cache.
 
 ## Two dialects
 
@@ -93,7 +93,7 @@ These read stdin or arguments and print to stdout:
 
 ## Stress example
 
-`examples/aststress` is a dungeon crawler with a generated 2,000-room world. It pushes IR size and link time; see its README before building it.
+`examples/aststress` is a dungeon crawler with a generated 2,000-room world. Its static room tables are baked into one compact blob, so the IR is about 1.3 MB rather than 6.6 MB; see its README before building it.
 
 ## What the language supports
 
@@ -127,7 +127,7 @@ A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve 
 
 ## Tests
 
-Run `tests\run.bat` on Windows or `make test` on Linux. That runs 23 small programs. On the Windows toolchain used here, `meta` and `typed` crash.
+Run `tests\run.bat` on Windows or `make test` on Linux. That runs 24 small programs. On the Windows toolchain used here, `meta` and `typed` crash.
 
 ## License
 

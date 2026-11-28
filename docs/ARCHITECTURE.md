@@ -2,7 +2,7 @@
 
 luacomp is a small pipeline. Each step hands a simpler form to the next one.
 
-    Lua files -> Lexer -> Parser -> Resolve -> Infer -> IR -> clang + runtime -> exe
+    Lua files -> Lexer -> Parser -> Resolve -> Infer -> table baking -> IR -> clang + runtime -> exe
 
 `require("name")` is handled before parsing. The driver finds `name.lua` or `name/init.lua` beside the main file, parses it too, and bundles it into the program.
 
@@ -12,9 +12,10 @@ luacomp is a small pipeline. Each step hands a simpler form to the next one.
 2. `frontend/parser.ml` turns tokens into an AST. It rejects syntax the chosen dialect does not have.
 3. `frontend/resolve.ml` decides what each name means: a local, an upvalue, a static local function, or a global. Captured locals are put in boxes.
 4. `frontend/infer.ml` guesses which locals only hold numbers. Those locals use raw machine values instead of boxed Lua values.
-5. `backend/emit.ml` and `backend/gen.ml` write LLVM IR. Most operations call the C runtime. Numeric operations can become plain LLVM instructions.
-6. `backend/codegen.ml` assembles the IR into one module and emits the program entry point.
-7. `compiler/build.ml` compiles the runtime, links everything with clang and lld, and caches the results.
+5. `backend/bake.ml` serializes fully literal table constructors into compact blobs. The runtime rebuilds them with `lr_table_from_data`; anything with a call, function, or other dynamic expression keeps the normal constructor path.
+6. `backend/emit.ml` and `backend/gen.ml` write LLVM IR. Most operations call the C runtime. Numeric operations can become plain LLVM instructions.
+7. `backend/codegen.ml` assembles the IR into one module and emits the program entry point.
+8. `compiler/build.ml` compiles the runtime, links everything with clang and lld, and caches the results.
 
 ## How values work
 
@@ -48,6 +49,8 @@ The collector is conservative. It scans the C stack, the shared result array, gl
 
 Runtime C sources are embedded into the compiler at build time. On the first build they are written to a cache folder and compiled once per source, flag set, and clang version. Core files are ThinLTO bitcode. Library files are plain objects. Only the generated program is optimized during the final link.
 
+The final executable is cached by a digest of the generated IR, runtime sources, compiler version, toolchain flags, and dialect flags. On a hit, clang and lld are skipped entirely and the cached executable is copied to the requested output path. Set `LUACOMP_NO_CACHE=1` to disable that step.
+
 If lld is missing, the build falls back to a normal link and prints a warning.
 
 ## LÖVE runtime
@@ -65,4 +68,5 @@ No goto, `load`, dynamic `require`, file IO, weak tables, `__gc`, real SSA, or s
 - New operator: change `ast.ml`, the operator table in `parser.ml`, `gen.ml`, `value.c`, and the declaration list in `codegen.ml`.
 - New library function: add one `NATIVE` function and one `lib_register` call in a `runtime/lib_*.c` file.
 - New optimization: extend what `infer.ml` can prove, then use that fact in `gen.ml`.
+- New baked literal kind: change `backend/bake.ml` and `bake_value` in `runtime/table.c` together.
 - New LÖVE function: expose it from `runtime/love.c` or add a Lua wrapper in `love_prelude.lua`.

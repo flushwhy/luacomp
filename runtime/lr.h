@@ -79,6 +79,7 @@ extern int gc_stopped;
 
 /* table.c */
 Table *table_new(int narr, int nhash);
+Table *lr_table_from_data(const uint8_t *data);
 const Value *table_get(Table *t, const Value *key);
 const Value *table_getint(Table *t, int64_t k);
 const Value *table_getstr(Table *t, LStr *k);

@@ -20,6 +20,7 @@ let declarations =
    declare void @lr_getglobal(ptr, ptr)\n\
    declare void @lr_setglobal(ptr, ptr)\n\
    declare ptr @lr_table_new(i32, i32)\n\
+   declare ptr @lr_table_from_data(ptr)\n\
    declare void @lr_table_seti(ptr, i64, ptr)\n\
    declare void @lr_table_rawset(ptr, ptr, ptr)\n\
    declare void @lr_table_append_multi(ptr, i64, i32)\n\
@@ -133,7 +134,8 @@ let gen_function module_state (f : func) =
 let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info) (infer : Infer.info) ~(love : bool) ~(files : string array) : string =
   let module_state =
     { consts = Buffer.create 1024; funcs = Buffer.create 4096; queue = Queue.create ();
-      info; infer; keys = Hashtbl.create 64; fconsts = Hashtbl.create 16; modules; love; files; sites = Hashtbl.create 64; nkey = 0 }
+      info; infer; keys = Hashtbl.create 64; fconsts = Hashtbl.create 16; bakes = Hashtbl.create 16;
+      modules; love; files; sites = Hashtbl.create 64; nkey = 0; nbake = 0 }
   in
   gen_function module_state chunk;
   while not (Queue.is_empty module_state.queue) do

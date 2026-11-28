@@ -107,6 +107,73 @@ Table *table_new(int narr, int nhash) {
   return t;
 }
 
+/* ---------- baked literal tables ---------- */
+
+static uint8_t bake_u8(const uint8_t **p) { return *(*p)++; }
+
+static uint32_t bake_u32(const uint8_t **p) {
+  uint32_t x;
+  memcpy(&x, *p, 4);
+  *p += 4;
+  return x;
+}
+
+static Table *bake_table(const uint8_t **p);
+
+static Value bake_value(const uint8_t **p) {
+  int tag = bake_u8(p);
+  Value v;
+  v.tag = tag;
+  v.v.i = 0;
+  switch (tag) {
+    case T_NIL: break;
+    case T_BOOL: v.v.i = bake_u8(p) != 0; break;
+    case T_INT: memcpy(&v.v.i, *p, 8); *p += 8; break;
+    case T_FLT: memcpy(&v.v.d, *p, 8); *p += 8; break;
+    case T_STR: {
+      uint32_t n = bake_u32(p);
+      v.v.s = str_new((const char *)*p, n);
+      *p += n;
+      break;
+    }
+    case T_TABLE: {
+      uint32_t n = bake_u32(p);
+      (void)n;
+      v.v.t = bake_table(p);
+      break;
+    }
+    default: lr_error("bad baked table data");
+  }
+  return v;
+}
+
+static Table *bake_table(const uint8_t **p) {
+  if (bake_u8(p) != 1) lr_error("bad baked table version");
+  int32_t narr = (int32_t)bake_u32(p);
+  int32_t nhash = (int32_t)bake_u32(p);
+  Table *t = table_new(narr, nhash);
+  int64_t index = 1;
+  uint32_t total = (uint32_t)narr + (uint32_t)nhash;
+  for (uint32_t i = 0; i < total; i++) {
+    uint8_t kind = bake_u8(p);
+    if (kind == 0) {
+      Value val = bake_value(p);
+      if (val.tag != T_NIL) table_seti(t, index, &val);
+      index++;
+    } else {
+      Value key = bake_value(p);
+      Value val = bake_value(p);
+      if (val.tag != T_NIL) table_set(t, &key, &val);
+    }
+  }
+  return t;
+}
+
+Table *lr_table_from_data(const uint8_t *data) {
+  const uint8_t *p = data;
+  return bake_table(&p);
+}
+
 const Value *table_getint(Table *t, int64_t k) {
   if ((uint64_t)(k - 1) < (uint64_t)t->alen) return &t->arr[k - 1];
   if (!t->nsize) return &NILV;

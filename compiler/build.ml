@@ -79,6 +79,44 @@ let capture cmd args =
 
 let first_line s = match String.split_on_char '\n' s with l :: _ -> String.trim l | [] -> ""
 
+let copy_file src dst =
+  let tmp = dst ^ ".tmp" in
+  mkdir_p (Filename.dirname dst);
+  let text = In_channel.with_open_bin src In_channel.input_all in
+  Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
+  (try Sys.remove dst with _ -> ());
+  Sys.rename tmp dst
+
+let cache_disabled () =
+  match Sys.getenv_opt "LUACOMP_NO_CACHE" with
+  | Some v -> v <> "" && v <> "0"
+  | None -> false
+
+let lld_version () =
+  List.fold_left
+    (fun found n -> if found <> "" then found else capture [ n ] [ "--version" ])
+    "" [ "ld.lld"; "lld-link"; "lld" ]
+
+let exe_cache_path root key = root // "exe" // String.sub key 0 2 // key
+
+let exe_cache_key cfg ~ir ~version ~runtime_digest =
+  let fields =
+    [ "exe-v1";
+      version;
+      String.concat " " cfg.cc;
+      cfg.opt;
+      cfg.target;
+      string_of_bool cfg.win;
+      string_of_bool cfg.mingw;
+      string_of_bool cfg.love;
+      string_of_bool cfg.lua51;
+      string_of_bool cfg.gui;
+      lld_version ();
+      runtime_digest;
+      Digest.to_hex (Digest.string ir) ]
+  in
+  Digest.to_hex (Digest.string (String.concat "\000" fields))
+
 (* ---------- runtime objects ---------- *)
 
 let is_love_src n = String.length n >= 4 && String.sub n 0 4 = "love"
@@ -164,38 +202,64 @@ let native_build cfg ~ir ~out ~keep =
   let root = cache_root () in
   mkdir_p (root // "obj");
   mkdir_p (root // "thin");
-  let project = String.sub (Digest.to_hex (Digest.string (Sys.getcwd () // out))) 0 10 in
-  let work = root // "tmp" // project in
-  mkdir_p work;
-  let ll = work // "prog.ll" and log = work // "link.log" in
-  Out_channel.with_open_bin ll (fun oc -> output_string oc ir);
-  if keep then Out_channel.with_open_bin (Filename.remove_extension out ^ ".ll") (fun oc -> output_string oc ir);
   let version = first_line (capture cfg.cc [ "--version" ]) in
   let digest = runtime_digest () in
-  let src_dir = ensure_sources root digest in
-  let attempt lto =
-    Ui.begin_ "runtime" "preparing";
-    let objs, cached, built, failure = compile_all cfg root ~version ~digest ~src_dir ~lto in
-    match failure with
-    | Some (name, text) -> Error (Printf.sprintf "runtime/%s\n%s" name (first_lines 25 text))
-    | None ->
-      Ui.finish ~detail:(Printf.sprintf "%d files (%d cached, %d compiled)" (cached + built) cached built) ();
-      Ui.begin_ "link" (if lto then "ThinLTO + lld" else "standard linker");
-      (try Sys.remove log with _ -> ());
-      if link cfg ~lto ~objs ~ll ~out ~log ~thin_cache:(root // "thin") then (Ui.finish (); Ok ()) else Error (first_lines 25 (read_text log))
+  let key = exe_cache_key cfg ~ir ~version ~runtime_digest:digest in
+  let cached_exe = exe_cache_path root key in
+  let write_keep () =
+    if keep then Out_channel.with_open_bin (Filename.remove_extension out ^ ".ll") (fun oc -> output_string oc ir)
   in
-  let result =
-    if cfg.opt = "-O0" then attempt false
-    else
-      match attempt true with
-      | Ok () -> Ok ()
-      | Error first ->
-        Ui.warn "ThinLTO build failed (is lld installed?). Retrying without it: code will be slower.";
-        if cfg.verbose then prerr_endline first;
-        attempt false
+  let build_fresh () =
+    let project = String.sub (Digest.to_hex (Digest.string (Sys.getcwd () // out))) 0 10 in
+    let work = root // "tmp" // project in
+    mkdir_p work;
+    let ll = work // "prog.ll" and log = work // "link.log" in
+    Out_channel.with_open_bin ll (fun oc -> output_string oc ir);
+    let src_dir = ensure_sources root digest in
+    let attempt lto =
+      Ui.begin_ "runtime" "preparing";
+      let objs, obj_cached, built, failure = compile_all cfg root ~version ~digest ~src_dir ~lto in
+      match failure with
+      | Some (name, text) -> Error (Printf.sprintf "runtime/%s\n%s" name (first_lines 25 text))
+      | None ->
+        Ui.finish ~detail:(Printf.sprintf "%d files (%d cached, %d compiled)" (obj_cached + built) obj_cached built) ();
+        Ui.begin_ "link" (if lto then "ThinLTO + lld" else "standard linker");
+        (try Sys.remove log with _ -> ());
+        if link cfg ~lto ~objs ~ll ~out ~log ~thin_cache:(root // "thin") then (Ui.finish (); Ok ()) else Error (first_lines 25 (read_text log))
+    in
+    let result =
+      if cfg.opt = "-O0" then attempt false
+      else
+        match attempt true with
+        | Ok () -> Ok ()
+        | Error first ->
+          Ui.warn "ThinLTO build failed (is lld installed?). Retrying without it: code will be slower.";
+          if cfg.verbose then prerr_endline first;
+          attempt false
+    in
+    (match result with
+     | Ok () when not (cache_disabled ()) ->
+       (try mkdir_p (Filename.dirname cached_exe); copy_file out cached_exe with _ -> ())
+     | _ -> ());
+    (try Sys.remove log with _ -> ());
+    result
   in
-  (try Sys.remove log with _ -> ());
-  result
+  let cache_hit = not (cache_disabled ()) && Sys.file_exists cached_exe in
+  if cache_hit then begin
+    Ui.begin_ "cache" "reusing executable";
+    let copied =
+      try copy_file cached_exe out; true
+      with _ -> false
+    in
+    Ui.finish ~detail:(if copied then "hit" else "copy failed") ();
+    write_keep ();
+    if copied then Ok () else build_fresh ()
+  end else begin
+    Ui.begin_ "cache" (if cache_disabled () then "disabled" else "miss");
+    Ui.finish ();
+    write_keep ();
+    build_fresh ()
+  end
 
 (* ---------- doctor and cache ---------- *)
 
@@ -208,6 +272,6 @@ let doctor cc =
   say (version <> "") "clang" (if version = "" then "not found on PATH. Install LLVM." else version);
   let triple = capture cc [ "-dumpmachine" ] in
   if triple <> "" then say true "target" triple;
-  let lld = List.exists (fun n -> capture [ n ] [ "--version" ] <> "") [ "ld.lld"; "lld-link"; "lld" ] in
-  say lld "lld" (if lld then "found (needed for ThinLTO)" else "not found: builds fall back to slower code");
+  let lld = lld_version () in
+  say (lld <> "") "lld" (if lld <> "" then "found (needed for ThinLTO)" else "not found: builds fall back to slower code");
   say true "cache" (Printf.sprintf "%s  (%s)" root (Ui.fmt_size (dir_size root)))

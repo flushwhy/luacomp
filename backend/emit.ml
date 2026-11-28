@@ -10,11 +10,13 @@ type modstate = {
   infer : Infer.info;
   keys : (string, string) Hashtbl.t;
   fconsts : (int, unit) Hashtbl.t;
+  bakes : (string, string) Hashtbl.t;
   modules : (string * func) list;
   love : bool;
   files : string array;
   sites : (string, string) Hashtbl.t;
   mutable nkey : int;
+  mutable nbake : int;
 }
 
 type fn_state = {
@@ -134,6 +136,18 @@ let func_const module_state fid =
     bprintf module_state.consts "@v%d = internal constant %%V { i64 6, i64 ptrtoint (ptr @c%d to i64) }\n" fid fid
   end;
   sprintf "@v%d" fid
+
+let bake_const module_state blob =
+  match Hashtbl.find_opt module_state.bakes blob with
+  | Some name -> name
+  | None ->
+    let id = module_state.nbake in
+    module_state.nbake <- id + 1;
+    let name = sprintf "@b%d" id in
+    bprintf module_state.consts "@b%d = private unnamed_addr constant [%d x i8] c\"%s\"\n"
+      id (String.length blob) (ir_bytes blob);
+    Hashtbl.add module_state.bakes blob name;
+    name
 
 (* ---- locals, boxes, upvalues ---- *)
 

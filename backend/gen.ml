@@ -90,7 +90,16 @@ let rec expr fn_state (e : expr) : string =
     ins fn_state "call void @lr_va_get(ptr %s, ptr %%va, i32 %%nva, i32 0)" r;
     r
   | Func f -> func_value fn_state f
-  | Table fields -> table_ctor fn_state fields
+  | Table fields ->
+    (match Bake.table fields with
+     | Some blob when String.length blob >= 40 ->
+       let sym = bake_const fn_state.module_state blob in
+       let t = reg fn_state in
+       ins fn_state "%s = call ptr @lr_table_from_data(ptr %s)" t sym;
+       let v = new_slot fn_state in
+       set_tagged fn_state v 5 "ptr" t;
+       v
+     | _ -> table_ctor fn_state fields)
   | Un (op, a, l) ->
     let x = expr fn_state a in
     let r = new_slot fn_state in
