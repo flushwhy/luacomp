@@ -506,6 +506,207 @@ and table_set_str fn_state obj key v =
   term fn_state "br label %%%s" join;
   label fn_state join
 
+(* ---- guarded numeric accumulation ---- *)
+
+and table_access_expr = function
+  | Index (o, k, l) -> Some (o, k, l)
+  | Paren e -> table_access_expr e
+  | _ -> None
+
+and accum_shape _fn_state op a b =
+  match op with
+  | Add | Sub | Mul ->
+    (match table_access_expr b with
+     | Some (o, k, l) -> Some (true, a, o, k, l)
+     | None ->
+       (match table_access_expr a with
+        | Some (o, k, l) -> Some (false, b, o, k, l)
+        | _ -> None))
+  | _ -> None
+
+and as_double fn_state is_int i v =
+  let d = reg fn_state in
+  ins fn_state "%s = sitofp i64 %s to double" d i;
+  let r = reg fn_state in
+  ins fn_state "%s = select i1 %s, double %s, double %s" r is_int d v;
+  r
+
+and accum_finish fn_state dst op num_on_left numi numf nis vali valf vis join =
+  let intcase = sprintf "Lakic%d" (fresh fn_state) and fltcase = sprintf "Lakfc%d" (fresh fn_state) in
+  let ri, rf = if num_on_left then (numi, vali) else (vali, numi) in
+  if not !Lexer.lua51 then begin
+    let both = reg fn_state in
+    ins fn_state "%s = and i1 %s, %s" both nis vis;
+    term fn_state "br i1 %s, label %%%s, label %%%s" both intcase fltcase;
+    label fn_state intcase;
+    let r = reg fn_state in
+    let inst = match op with Add -> "add" | Sub -> "sub" | _ -> "mul" in
+    ins fn_state "%s = %s i64 %s, %s" r inst ri rf;
+    set_tagged fn_state dst 2 "i64" r;
+    term fn_state "br label %%%s" join;
+    label fn_state fltcase
+  end;
+  let x = as_double fn_state nis numi numf in
+  let y = as_double fn_state vis vali valf in
+  let r = reg fn_state in
+  let inst = match op with Add -> "fadd" | Sub -> "fsub" | _ -> "fmul" in
+  ins fn_state "%s = %s double %s, %s" r inst x y;
+  set_tagged fn_state dst 3 "double" r;
+  term fn_state "br label %%%s" join
+
+and accum_assign fn_state id op a b line =
+  match accum_shape fn_state op a b with
+  | None -> false
+  | Some (num_on_left, nume, obj, key, idxline) ->
+    let dst = local_ptr fn_state id in
+    let slotv = new_slot fn_state in
+    let numi = alloca_raw fn_state "i64" and numf = alloca_raw fn_state "double"
+    and numtag = alloca_raw fn_state "i64" and vali = alloca_raw fn_state "i64"
+    and valf = alloca_raw fn_state "double" and valtag = alloca_raw fn_state "i64" in
+    ins fn_state "store i64 0, ptr %s" numi;
+    ins fn_state "store double 0.0, ptr %s" numf;
+    ins fn_state "store i64 0, ptr %s" numtag;
+    ins fn_state "store i64 0, ptr %s" vali;
+    ins fn_state "store double 0.0, ptr %s" valf;
+    ins fn_state "store i64 0, ptr %s" valtag;
+    let n = fresh fn_state in
+    let numint = sprintf "Lakni%d" n and numfltcheck = sprintf "Laknf%d" n
+    and numflt = sprintf "Laknfv%d" n and numok = sprintf "Laknok%d" n
+    and strcheck = sprintf "Laks%d" n and intkey = sprintf "Laki%d" n
+    and strkey = sprintf "Lakstr%d" n and inttab = sprintf "Lakit%d" n
+    and intbody = sprintf "Lakib%d" n and strtab = sprintf "Lakst%d" n
+    and strbody = sprintf "Laksb%d" n and strprobe = sprintf "Laksp%d" n
+    and strcmp = sprintf "Laksc%d" n and foundint = sprintf "Lakfi%d" n
+    and foundstr = sprintf "Lakfs%d" n and found = sprintf "Lakf%d" n
+    and valint = sprintf "Lakvi%d" n and valfltcheck = sprintf "Lakvfc%d" n
+    and valflt = sprintf "Lakvf%d" n and combine = sprintf "Lakcomb%d" n
+    and slow = sprintf "Lakslow%d" n and join = sprintf "Lakjoin%d" n in
+    let numv_ref = ref None in
+    let objv =
+      if num_on_left then begin
+        numv_ref := Some (copy_tmp fn_state (expr fn_state nume));
+        copy_tmp fn_state (expr fn_state obj)
+      end else copy_tmp fn_state (expr fn_state obj)
+    in
+    let keyv = copy_tmp fn_state (expr fn_state key) in
+    let numv = match !numv_ref with Some p -> p | None -> copy_tmp fn_state (expr fn_state nume) in
+    let nt = tag_of fn_state numv in
+    let nint = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 2" nint nt;
+    term fn_state "br i1 %s, label %%%s, label %%%s" nint numint numfltcheck;
+    label fn_state numint;
+    let nv = i64_payload fn_state numv in
+    ins fn_state "store i64 %s, ptr %s" nv numi;
+    ins fn_state "store i64 2, ptr %s" numtag;
+    term fn_state "br label %%%s" numok;
+    label fn_state numfltcheck;
+    let nflt = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 3" nflt nt;
+    term fn_state "br i1 %s, label %%%s, label %%%s" nflt numflt slow;
+    label fn_state numflt;
+    let nv = dbl_payload fn_state numv in
+    ins fn_state "store double %s, ptr %s" nv numf;
+    ins fn_state "store i64 3, ptr %s" numtag;
+    term fn_state "br label %%%s" numok;
+    label fn_state numok;
+    let kt = tag_of fn_state keyv in
+    let isint = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 2" isint kt;
+    term fn_state "br i1 %s, label %%%s, label %%%s" isint intkey strcheck;
+    label fn_state strcheck;
+    let isstr = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 4" isstr kt;
+    term fn_state "br i1 %s, label %%%s, label %%%s" isstr strkey slow;
+    label fn_state intkey;
+    let k = i64_payload fn_state keyv in
+    let tp = plain_table_check fn_state objv inttab intbody slow in
+    label fn_state intbody;
+    let inside = array_in_range fn_state tp k in
+    term fn_state "br i1 %s, label %%%s, label %%%s" inside foundint slow;
+    label fn_state foundint;
+    let p = array_slot fn_state tp k in
+    let v = reg fn_state in
+    ins fn_state "%s = load %%V, ptr %s" v p;
+    ins fn_state "store %%V %s, ptr %s" v slotv;
+    term fn_state "br label %%%s" found;
+    label fn_state strkey;
+    let tp = plain_table_check fn_state objv strtab strbody slow in
+    label fn_state strbody;
+    let nsize = reg fn_state in
+    ins fn_state "%s = load i64, ptr %s" nsize (offset_ptr fn_state tp 32);
+    let nonzero = reg fn_state in
+    ins fn_state "%s = icmp ne i64 %s, 0" nonzero nsize;
+    term fn_state "br i1 %s, label %%%s, label %%%s" nonzero strprobe slow;
+    label fn_state strprobe;
+    let nodes = reg fn_state and hk = reg fn_state and mask = reg fn_state
+    and ix = reg fn_state and scaled = reg fn_state and node = reg fn_state in
+    ins fn_state "%s = load ptr, ptr %s" nodes (offset_ptr fn_state tp 24);
+    let lstr = ptr_payload fn_state keyv in
+    ins fn_state "%s = load i64, ptr %s" hk (offset_ptr fn_state lstr 8);
+    ins fn_state "%s = sub i64 %s, 1" mask nsize;
+    ins fn_state "%s = and i64 %s, %s" ix hk mask;
+    ins fn_state "%s = mul i64 %s, 32" scaled ix;
+    ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 %s" node nodes scaled;
+    let kt = tag_of_node fn_state node in
+    let isstr = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 4" isstr kt;
+    term fn_state "br i1 %s, label %%%s, label %%%s" isstr strcmp slow;
+    label fn_state strcmp;
+    let kp = reg fn_state in
+    ins fn_state "%s = load ptr, ptr %s" kp (offset_ptr fn_state node 8);
+    let same = reg fn_state in
+    ins fn_state "%s = icmp eq ptr %s, %s" same kp lstr;
+    term fn_state "br i1 %s, label %%%s, label %%%s" same foundstr slow;
+    label fn_state foundstr;
+    let v = reg fn_state in
+    ins fn_state "%s = load %%V, ptr %s" v (offset_ptr fn_state node 16);
+    ins fn_state "store %%V %s, ptr %s" v slotv;
+    term fn_state "br label %%%s" found;
+    label fn_state found;
+    let vt = tag_of fn_state slotv in
+    let isintv = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 2" isintv vt;
+    term fn_state "br i1 %s, label %%%s, label %%%s" isintv valint valfltcheck;
+    label fn_state valint;
+    let vv = i64_payload fn_state slotv in
+    ins fn_state "store i64 %s, ptr %s" vv vali;
+    ins fn_state "store i64 2, ptr %s" valtag;
+    term fn_state "br label %%%s" combine;
+    label fn_state valfltcheck;
+    let isfltv = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 3" isfltv vt;
+    term fn_state "br i1 %s, label %%%s, label %%%s" isfltv valflt slow;
+    label fn_state valflt;
+    let vv = dbl_payload fn_state slotv in
+    ins fn_state "store double %s, ptr %s" vv valf;
+    ins fn_state "store i64 3, ptr %s" valtag;
+    term fn_state "br label %%%s" combine;
+    label fn_state combine;
+    let ntv = reg fn_state and vtv = reg fn_state in
+    ins fn_state "%s = load i64, ptr %s" ntv numtag;
+    ins fn_state "%s = load i64, ptr %s" vtv valtag;
+    let nis = reg fn_state and vis = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 2" nis ntv;
+    ins fn_state "%s = icmp eq i64 %s, 2" vis vtv;
+    let ni = reg fn_state and nf = reg fn_state and vi = reg fn_state and vf = reg fn_state in
+    ins fn_state "%s = load i64, ptr %s" ni numi;
+    ins fn_state "%s = load double, ptr %s" nf numf;
+    ins fn_state "%s = load i64, ptr %s" vi vali;
+    ins fn_state "%s = load double, ptr %s" vf valf;
+    accum_finish fn_state dst op num_on_left ni nf nis vi vf vis join;
+    label fn_state slow;
+    set_site fn_state idxline (describe obj) None;
+    let tv = new_slot fn_state in
+    ins fn_state "call void @lr_index(ptr %s, ptr %s, ptr %s)" tv objv keyv;
+    set_site fn_state line (describe a) (describe b);
+    let rv = new_slot fn_state in
+    let p, q = if num_on_left then (numv, tv) else (tv, numv) in
+    ins fn_state "call void @%s(ptr %s, ptr %s, ptr %s)" (binop_fn op) rv p q;
+    copy fn_state dst rv;
+    term fn_state "br label %%%s" join;
+    label fn_state join;
+    true
+
 (* ---- value lists ---- *)
 
 let fetch fn_state multi_result dst j =
@@ -593,6 +794,10 @@ let rec stmt fn_state = function
   | Local (decls, exprs, _) -> local_stmt fn_state decls exprs
   | Assign ([ Var { res = RLocal id; _ } ], [ e ], _) when typed_local fn_state id ->
     store_typed fn_state id (num fn_state e)
+  | Assign ([ Var ({ res = RLocal id; _ } as v) ], [ (Bin (op, a, b, l) as e) ], _)
+    when not (typed_local fn_state id) ->
+    if not (accum_assign fn_state id op a b l) then
+      store_lvalue fn_state (LVar v) (expr fn_state e)
   | Assign ([ t ], [ e ], _) ->
     let lv = prep_lvalue fn_state ~dup:false t in
     store_lvalue fn_state lv (expr fn_state e)

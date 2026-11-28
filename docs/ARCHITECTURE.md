@@ -13,7 +13,7 @@ luacomp is a small pipeline. Each step hands a simpler form to the next one.
 3. `frontend/resolve.ml` decides what each name means: a local, an upvalue, a static local function, or a global. Captured locals are put in boxes.
 4. `frontend/infer.ml` guesses which locals only hold numbers. Those locals use raw machine values instead of boxed Lua values.
 5. `backend/bake.ml` serializes fully literal table constructors into compact blobs. The runtime rebuilds them with `lr_table_from_data`; anything with a call, function, or other dynamic expression keeps the normal constructor path.
-6. `backend/emit.ml` and `backend/gen.ml` write LLVM IR. Most operations call the C runtime. Numeric operations can become plain LLVM instructions. Integer table reads/writes, literal string fields, and `#table` loop limits use guarded IR fast paths that fall back to the runtime whenever a metatable, miss, or non-table value makes the fast path invalid.
+6. `backend/emit.ml` and `backend/gen.ml` write LLVM IR. Most operations call the C runtime. Numeric operations can become plain LLVM instructions. Integer table reads/writes, literal string fields, and `#table` loop limits use guarded IR fast paths that fall back to the runtime whenever a metatable, miss, or non-table value makes the fast path invalid. Assignments shaped like `sum = sum + t[i]` can also keep the arithmetic in IR: both operands are guarded as numbers, the table value comes from the array or hash fast path, and any miss, metatable, or non-number takes the ordinary runtime arithmetic path.
 7. `backend/codegen.ml` assembles the IR into one module and emits the program entry point.
 8. `compiler/build.ml` compiles the runtime, links everything with clang and lld, and caches the results.
 
