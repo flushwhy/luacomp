@@ -64,7 +64,7 @@ For headless testing on Linux:
 
 ## Command line examples
 
-To build every example, including the two games, run `examples\build.bat` or `examples\build.ps1` on Windows, or `sh examples/build.sh` on Linux and macOS. Executables land in `examples/bin/`.
+To build the configured examples, including the LÖVE games, run `examples\build.bat` or `examples\build.ps1` on Windows, or `sh examples/build.sh` on Linux and macOS. Executables land in `examples/bin/`. The example list and any extra `luacomp` flags live in `examples/build.conf`.
 
 These read stdin or arguments and print to stdout:
 
@@ -118,7 +118,7 @@ Numeric locals, tight loops, and small local functions that only use numbers bec
     docs/       architecture notes
     site/       static documentation site
     tests/      Lua programs and their expected output
-    examples/   two LÖVE games, five CLI tools, one stress dungeon
+    examples/   three LÖVE games, five CLI tools, one stress dungeon
     demos/      stock-LÖVE-only demos (GPU shader search)
 
 ## Website
@@ -127,4 +127,8 @@ A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve 
 
 ## Tests
 
-Run `tests\run.bat` on Windows or `make test` on Linux. That runs 23 small programs. On the Windows toolchain used here, `meta` and `typed` crash. They also crash with the original code, so this is not caused by the readability changes.
+Run `tests\run.bat` on Windows or `make test` on Linux. That runs 23 small programs. On the Windows toolchain used here, `meta` and `typed` crash.
+
+## License
+
+BSD 3-Clause. See `LICENSE`.

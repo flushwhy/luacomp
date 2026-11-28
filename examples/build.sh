@@ -1,15 +1,49 @@
 #!/bin/sh
-# Builds every example into examples/bin. Works from any folder.
+# Builds the examples listed in build.conf into examples/bin. Works from any folder.
 root=$(cd "$(dirname "$0")/.." && pwd)
+examples="$root/examples"
 luacomp=${LUACOMP:-"$root/luacomp"}
 if [ ! -x "$luacomp" ]; then echo "luacomp not found. Run make build first."; exit 1; fi
-out="$root/examples/bin"
+out="$examples/bin"
 mkdir -p "$out"
-for dir in "$root"/examples/*/; do
-  [ -f "$dir/main.lua" ] || continue
-  name=$(basename "$dir")
+
+# The config holds example names, global flags, and per-example flags.
+conf="$examples/build.conf"
+targets=""
+common=""
+per=""
+if [ -f "$conf" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=$(printf '%s\n' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    case "$line" in
+      ''|'#'*) continue ;;
+      flags=*) common=${line#flags=} ;;
+      *.flags=*) per="$per
+$line" ;;
+      *) targets="$targets
+$line" ;;
+    esac
+  done < "$conf"
+fi
+
+if [ -z "$targets" ]; then
+  for dir in "$examples"/*/; do
+    [ -f "$dir/main.lua" ] || continue
+    targets="$targets
+$(basename "$dir")"
+  done
+fi
+
+for name in $targets; do
+  main="$examples/$name/main.lua"
+  if [ ! -f "$main" ]; then
+    printf 'SKIP    %s (no main.lua)\n' "$name"
+    continue
+  fi
+  extra=$(printf '%s\n' "$per" | sed -n "s/^$name\.flags=[[:space:]]*//p")
   printf 'building %s\n' "$name"
-  if ! "$luacomp" build "$dir/main.lua" -o "$out/$name"; then
+  # $common and $extra are flag lists, so they are intentionally unquoted.
+  if ! "$luacomp" build "$main" -o "$out/$name" $common $extra; then
     echo "FAILED  $name"
     exit 1
   fi
