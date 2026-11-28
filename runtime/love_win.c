@@ -1,8 +1,13 @@
-/* Win32 backend: one window, a 32-bit pixel buffer blitted with StretchDIBits. */
+/* Win32 backend: one window, a 32-bit pixel buffer blitted with StretchDIBits.
+   Setting any of LOVE_HEADLESS=1, LOVE_FRAMES, LOVE_INPUT, LOVE_SHOT or
+   LOVE_SHOT_AT switches to the scripted headless mode used on Linux:
+   LOVE_FRAMES=n  LOVE_SHOT=file.ppm
+   LOVE_INPUT="space:10-90;left:5-30;click:100,200@20" */
 #ifdef _WIN32
 #include "love_platform.h"
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -15,8 +20,83 @@ static LEvent queue[256];
 static int qhead, qtail;
 static LARGE_INTEGER freq, start;
 
+static int headless, frame, script_inited;
+static double fake_time;
+
+typedef struct { char key[24]; int start, end, mx, my, click; } Step;
+static Step steps[64];
+static int nsteps;
+
 static void push(LEvent e) {
   if (qtail - qhead < 256) queue[qtail++ & 255] = e;
+}
+
+static int env_flag(const char *name) {
+  const char *s = getenv(name);
+  return s && s[0] && strcmp(s, "0") != 0;
+}
+
+static int want_headless(void) {
+  return env_flag("LOVE_HEADLESS") || getenv("LOVE_FRAMES") || getenv("LOVE_INPUT") ||
+         getenv("LOVE_SHOT") || getenv("LOVE_SHOT_AT");
+}
+
+static int headless_limit(void) {
+  const char *s = getenv("LOVE_FRAMES");
+  return s ? atoi(s) : 600;
+}
+
+static void parse_script(void) {
+  const char *s = getenv("LOVE_INPUT");
+  if (!s) return;
+  char buf[1024];
+  snprintf(buf, sizeof buf, "%s", s);
+  for (char *tok = strtok(buf, ";"); tok && nsteps < 64; tok = strtok(NULL, ";")) {
+    Step *st = &steps[nsteps];
+    memset(st, 0, sizeof *st);
+    if (strncmp(tok, "click:", 6) == 0) {
+      st->click = 1;
+      sscanf(tok + 6, "%d,%d@%d", &st->mx, &st->my, &st->start);
+      st->end = st->start + 1;
+    } else {
+      char *colon = strchr(tok, ':');
+      if (!colon) continue;
+      *colon = 0;
+      snprintf(st->key, sizeof st->key, "%s", tok);
+      sscanf(colon + 1, "%d-%d", &st->start, &st->end);
+    }
+    nsteps++;
+  }
+}
+
+static void emit_for_frame(void) {
+  for (int i = 0; i < nsteps; i++) {
+    Step *st = &steps[i];
+    LEvent e;
+    memset(&e, 0, sizeof e);
+    if (st->click) {
+      e.x = st->mx; e.y = st->my; e.button = 1;
+      if (frame == st->start) { e.type = EV_MOUSEDOWN; push(e); }
+      if (frame == st->end) { e.type = EV_MOUSEUP; push(e); }
+      continue;
+    }
+    snprintf(e.key, sizeof e.key, "%s", st->key);
+    if (frame == st->start) { e.type = EV_KEYDOWN; push(e); }
+    if (frame == st->end + 1) { e.type = EV_KEYUP; push(e); }
+  }
+}
+
+static void save_ppm(const uint32_t *px, int w, int h) {
+  const char *path = getenv("LOVE_SHOT");
+  if (!path) return;
+  FILE *f = fopen(path, "wb");
+  if (!f) return;
+  fprintf(f, "P6\n%d %d\n255\n", w, h);
+  for (int i = 0; i < w * h; i++) {
+    unsigned char rgb[3] = { (px[i] >> 16) & 255, (px[i] >> 8) & 255, px[i] & 255 };
+    fwrite(rgb, 1, 3, f);
+  }
+  fclose(f);
 }
 
 static void key_name(WPARAM w, LPARAM l, char *out) {
@@ -112,11 +192,21 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
 static void wide(const char *s, wchar_t *out, int cap) { MultiByteToWideChar(CP_UTF8, 0, s, -1, out, cap); }
 
 int plat_open(int w, int h, const char *title) {
+  W = w; H = h;
+  qhead = qtail = 0;
+  headless = want_headless();
+  if (headless) {
+    frame = 0;
+    fake_time = 0;
+    if (!script_inited) { script_inited = 1; parse_script(); }
+    emit_for_frame();
+    return 1;
+  }
+
   SetProcessDPIAware();
   timeBeginPeriod(1);
   QueryPerformanceFrequency(&freq);
   QueryPerformanceCounter(&start);
-  W = w; H = h;
   WNDCLASSW wc;
   memset(&wc, 0, sizeof wc);
   wc.lpfnWndProc = wndproc;
@@ -139,15 +229,26 @@ int plat_open(int w, int h, const char *title) {
 
 void plat_resize(int w, int h) {
   W = w; H = h;
+  if (headless || !hwnd) return;
   DWORD style = (DWORD)GetWindowLongW(hwnd, GWL_STYLE);
   RECT r = { 0, 0, w, h };
   AdjustWindowRect(&r, style, FALSE);
   SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
 }
 
-void plat_close(void) { if (hwnd) DestroyWindow(hwnd); hwnd = NULL; }
+void plat_close(void) {
+  if (hwnd) DestroyWindow(hwnd);
+  hwnd = NULL;
+  hdc = NULL;
+  qhead = qtail = 0;
+}
 
 int plat_poll(LEvent *out) {
+  if (headless) {
+    if (qhead == qtail) return 0;
+    *out = queue[qhead++ & 255];
+    return 1;
+  }
   MSG msg;
   while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
     TranslateMessage(&msg);
@@ -159,6 +260,16 @@ int plat_poll(LEvent *out) {
 }
 
 void plat_present(const uint32_t *px, int w, int h) {
+  if (headless) {
+    int limit = headless_limit();
+    frame++;
+    fake_time += 1.0 / 60.0;
+    const char *every = getenv("LOVE_SHOT_AT");
+    if (every && getenv("LOVE_SHOT") && frame == atoi(every)) save_ppm(px, w, h);
+    if (frame >= limit) save_ppm(px, w, h);
+    emit_for_frame();
+    return;
+  }
   BITMAPINFO bmi;
   memset(&bmi, 0, sizeof bmi);
   bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -171,19 +282,24 @@ void plat_present(const uint32_t *px, int w, int h) {
 }
 
 double plat_time(void) {
+  if (headless) return fake_time;
   LARGE_INTEGER now;
   QueryPerformanceCounter(&now);
   return (double)(now.QuadPart - start.QuadPart) / (double)freq.QuadPart;
 }
 
-void plat_sleep(double seconds) { Sleep((DWORD)(seconds * 1000.0)); }
+void plat_sleep(double seconds) {
+  if (headless) return;
+  Sleep((DWORD)(seconds * 1000.0));
+}
 
 void plat_set_title(const char *title) {
+  if (headless) return;
   wchar_t wt[256];
   wide(title, wt, 256);
   if (hwnd) SetWindowTextW(hwnd, wt);
 }
 
-int plat_headless(void) { return 0; }
-int plat_frame_limit(void) { return 0; }
+int plat_headless(void) { return headless; }
+int plat_frame_limit(void) { return headless ? headless_limit() : 0; }
 #endif

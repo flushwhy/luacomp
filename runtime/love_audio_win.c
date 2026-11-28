@@ -1,8 +1,11 @@
-/* Windows audio: waveOut with four small buffers refilled by a mixer thread. */
+/* Windows audio: waveOut with four small buffers, or a headless mixer dump. */
 #ifdef _WIN32
 #include "love_audio.h"
 #include <windows.h>
 #include <mmsystem.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #pragma comment(lib, "winmm.lib")
 
 #define BUFFERS 4
@@ -14,9 +17,27 @@ static int16_t bufs[BUFFERS][BUF_FRAMES * 2];
 static CRITICAL_SECTION cs;
 static HANDLE thread, event;
 static volatile int running;
+static int headless_audio;
+static FILE *dump;
 
-void audio_lock(void) { if (running) EnterCriticalSection(&cs); }
-void audio_unlock(void) { if (running) LeaveCriticalSection(&cs); }
+static int env_flag(const char *name) {
+  const char *s = getenv(name);
+  return s && s[0] && strcmp(s, "0") != 0;
+}
+
+static int want_headless_audio(void) {
+  return env_flag("LOVE_HEADLESS") || getenv("LOVE_FRAMES") || getenv("LOVE_INPUT") ||
+         getenv("LOVE_SHOT") || getenv("LOVE_SHOT_AT") || getenv("LOVE_AUDIO_DUMP");
+}
+
+void audio_lock(void) {
+  if (headless_audio || !running) return;
+  EnterCriticalSection(&cs);
+}
+void audio_unlock(void) {
+  if (headless_audio || !running) return;
+  LeaveCriticalSection(&cs);
+}
 
 static void fill(int i) {
   EnterCriticalSection(&cs);
@@ -36,6 +57,13 @@ static DWORD WINAPI audio_thread(LPVOID arg) {
 }
 
 int aplat_open(int rate) {
+  if (want_headless_audio()) {
+    headless_audio = 1;
+    const char *path = getenv("LOVE_AUDIO_DUMP");
+    if (path) dump = fopen(path, "wb");
+    return 1;
+  }
+
   WAVEFORMATEX fmt = { WAVE_FORMAT_PCM, 2, (DWORD)rate, (DWORD)rate * 4, 4, 16, 0 };
   InitializeCriticalSection(&cs);
   event = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -53,6 +81,12 @@ int aplat_open(int rate) {
 }
 
 void aplat_close(void) {
+  if (headless_audio) {
+    if (dump) fclose(dump);
+    dump = NULL;
+    headless_audio = 0;
+    return;
+  }
   if (!running) return;
   running = 0;
   WaitForSingleObject(thread, 200);
@@ -60,5 +94,10 @@ void aplat_close(void) {
   waveOutClose(hwo);
 }
 
-void aplat_pump(void) {}
+void aplat_pump(void) {
+  if (!headless_audio) return;
+  int16_t buf[(AUDIO_RATE / 60) * 2];
+  audio_mix(buf, AUDIO_RATE / 60);
+  if (dump) fwrite(buf, sizeof buf, 1, dump);
+}
 #endif

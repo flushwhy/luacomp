@@ -54,11 +54,11 @@ Syntax and library functions from the other dialect are rejected. Lua files that
 
 The second command hides the console window. A `conf.lua` beside `main.lua` is used. Other files are found through `require` and bundled into the executable. The same source also runs in real LÖVE 11.x.
 
-Supported callbacks include `load`, `update`, `draw`, key and mouse events, `textinput`, `quit`, and `wheelmoved`. Supported modules include `graphics`, `keyboard`, `mouse`, `timer`, `window`, `event`, `math`, `filesystem`, `sound`, and `audio`. Graphics are drawn by a small software renderer. Audio plays WAV and OGG files, with no extra DLLs on Windows.
+Supported callbacks include `load`, `update`, `draw`, key and mouse events, `textinput`, `quit`, and `wheelmoved`. Supported modules include `graphics`, `keyboard`, `mouse`, `timer`, `window`, `event`, `math`, `filesystem`, `sound`, and `audio`. Graphics are drawn by a small software renderer. Text accepts rotation, scale, and origin arguments. Blend modes include `alpha`, `add`, `subtract`, `multiply`, `screen`, and `replace`. Audio plays WAV and OGG files, with no extra DLLs on Windows.
 
-Not supported: canvases, shaders, scissor, joysticks, custom `love.run`, rotated text, and mp3.
+Not supported: canvases, shaders, scissor, joysticks, custom `love.run`, and mp3.
 
-For headless testing on Linux:
+For headless testing, set the same variables on Linux or Windows. On Windows any of `LOVE_FRAMES`, `LOVE_INPUT`, `LOVE_SHOT`, or `LOVE_SHOT_AT` skips window creation and uses the scripted backend. `LOVE_AUDIO_DUMP=audio.raw` captures the mixed stereo stream without opening an audio device:
 
     LOVE_FRAMES=600 LOVE_INPUT="space:10-200;left:50-90" LOVE_SHOT=out.ppm ./game
 

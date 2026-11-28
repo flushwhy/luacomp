@@ -4,6 +4,7 @@ local Font = {}
 Font.__index = Font
 function Font:getWidth(text) return g._fontwidth(self._h, tostring(text)) end
 function Font:getHeight() return g._fontheight(self._h) end
+function Font:getLineHeight() return g._fontlineheight(self._h) end
 function Font:getAscent() return g._fontascent(self._h) end
 function Font:setFilter() end
 
@@ -33,9 +34,14 @@ function g.newImage(path)
   return setmetatable({ _h = h, _w = w, _hh = hh }, Image)
 end
 
+local Quad = {}
+Quad.__index = Quad
 function g.newQuad(x, y, w, h, sw, sh)
-  return { x = x, y = y, w = w, h = h }
+  return setmetatable({ x = x, y = y, w = w, h = h, sw = sw or w, sh = sh or h }, Quad)
 end
+function Quad:getViewport() return self.x, self.y, self.w, self.h end
+function Quad:setViewport(x, y, w, h) self.x, self.y, self.w, self.h = x, y, w, h end
+function Quad:getTextureDimensions() return self.sw, self.sh end
 
 function g.draw(drawable, ...)
   local args = { ... }

@@ -54,7 +54,7 @@ If lld is missing, the build falls back to a normal link and prints a warning.
 
 `runtime/love.c` registers the LÖVE API as native functions. `runtime/love_prelude.lua` adds the Lua-side objects for fonts, images, sounds, and sources. `lr_love_boot()` runs the prelude and `conf.lua`. `lr_love_run()` runs the main loop after the program starts.
 
-The window layer has two backends: Win32 and a headless backend used for scripted tests. The headless backend can write PPM screenshots. Audio decodes WAV and OGG into stereo samples and mixes them in software.
+The window layer has two backends: Win32 and a headless backend used for scripted tests. On Windows, setting `LOVE_HEADLESS`, `LOVE_FRAMES`, `LOVE_INPUT`, `LOVE_SHOT`, or `LOVE_SHOT_AT` switches the Win32 backend into the same scripted mode, so no window is created. Both paths can write PPM screenshots. Audio decodes WAV and OGG into stereo samples and mixes them in software; in headless mode `LOVE_AUDIO_DUMP` writes the mix to a raw int16 stereo file instead of opening a device.
 
 ## Known limits
 

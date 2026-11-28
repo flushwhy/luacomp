@@ -22,7 +22,8 @@ static char win_title[256] = "Untitled";
 static double bg[4] = { 0, 0, 0, 1 }, col[4] = { 1, 1, 1, 1 };
 static int cr = 255, cg = 255, cb = 255, ca = 255;
 static double line_w = 1, point_size = 1;
-static int add_blend;
+static char line_style[16] = "smooth", line_join[16] = "miter";
+static int blend_mode, alpha_mode = 1;
 static double start_time, last_dt, fps;
 static char keys_down[64][24];
 static int nkeys, mouse_x, mouse_y, mouse_buttons;
@@ -42,17 +43,30 @@ static void set_color(const double *c) {
 
 /* ---------- pixels and shapes (device space) ---------- */
 
+enum { BLEND_ALPHA, BLEND_ADD, BLEND_SUBTRACT, BLEND_MULTIPLY, BLEND_SCREEN, BLEND_REPLACE };
+static const char *blend_names[] = { "alpha", "add", "subtract", "multiply", "screen", "replace" };
+
+static int clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+static int blend_channel(int dst, int src, int a) {
+  int sa = alpha_mode ? a : 255;
+  switch (blend_mode) {
+    case BLEND_ADD: return clamp255(dst + src * sa / 255);
+    case BLEND_SUBTRACT: return clamp255(dst - src * sa / 255);
+    case BLEND_MULTIPLY: return clamp255(dst * (255 - sa) / 255 + dst * src * sa / (255 * 255));
+    case BLEND_SCREEN: return clamp255(dst + src * (255 - dst) * sa / (255 * 255));
+    case BLEND_REPLACE: return a ? src : dst;
+    default: return clamp255(dst + (src - dst) * sa / 255);
+  }
+}
+
 static inline void blend_px(int x, int y, int r, int g, int b, int a) {
   uint32_t *p = &fb[y * W + x];
   uint32_t d = *p;
   int dr = (d >> 16) & 255, dg = (d >> 8) & 255, db = d & 255;
-  if (add_blend) {
-    dr += r * a / 255; dg += g * a / 255; db += b * a / 255;
-    if (dr > 255) dr = 255;
-    if (dg > 255) dg = 255;
-    if (db > 255) db = 255;
-  } else if (a == 255) { dr = r; dg = g; db = b; }
-  else { dr += (r - dr) * a / 255; dg += (g - dg) * a / 255; db += (b - db) * a / 255; }
+  dr = blend_channel(dr, r, a);
+  dg = blend_channel(dg, g, a);
+  db = blend_channel(db, b, a);
   *p = (uint32_t)((dr << 16) | (dg << 8) | db);
 }
 
@@ -154,6 +168,13 @@ static Mat mat_mul(Mat p, Mat q) {
   return r;
 }
 
+static Mat text_mat(double x, double y, double r, double sx, double sy, double ox, double oy) {
+  Mat t = { 1, 0, 0, 1, x, y };
+  t = mat_mul(t, (Mat){ cos(r), sin(r), -sin(r), cos(r), 0, 0 });
+  t = mat_mul(t, (Mat){ sx, 0, 0, sy, 0, 0 });
+  return mat_mul(t, (Mat){ 1, 0, 0, 1, -ox, -oy });
+}
+
 /* ---------- argument helpers ---------- */
 
 static double num_at(Value *a, int32_t n, int i, const char *fn) { return lr_checknum(a, n, i, fn); }
@@ -203,17 +224,6 @@ static Font *font_new(const unsigned char *data, float size) {
   return f;
 }
 
-static Font *font_variant(Font *base, double mul) {
-  if (fabs(mul - 1.0) < 0.01) return base;
-  float size = (float)(base->size * mul);
-  for (Font *v = base->variants; v; v = v->next) if (fabsf(v->size - size) < 0.01f) return v;
-  Font *v = font_new(base->data, size);
-  if (!v) return base;
-  v->next = base->variants;
-  base->variants = v;
-  return v;
-}
-
 static int utf8_next(const unsigned char **p) {
   const unsigned char *s = *p;
   int c = *s++;
@@ -250,21 +260,22 @@ static double text_width(Font *f, const char *s) {
   return w > best ? w : best;
 }
 
-static void draw_text(Font *f, const char *s, double x, double y) {
-  double pen = x, base = y + f->ascent * f->scale;
+static void draw_text(Font *f, const char *s, Mat T) {
+  double pen = 0, base = f->ascent * f->scale;
   const unsigned char *p = (const unsigned char *)s;
   while (*p) {
     int cp = utf8_next(&p);
-    if (cp == '\n') { pen = x; base += line_height(f); continue; }
+    if (cp == '\n') { pen = 0; base += line_height(f); continue; }
     Glyph *g = glyph(f, cp);
     if (g->bmp) {
-      int gx = (int)floor(pen + g->xoff + 0.5), gy = (int)floor(base + g->yoff + 0.5);
       for (int j = 0; j < g->h; j++) {
-        int py = gy + j;
-        if (py < 0 || py >= H) continue;
         for (int i = 0; i < g->w; i++) {
-          int px = gx + i, cov = g->bmp[j * g->w + i];
-          if (px < 0 || px >= W || !cov) continue;
+          int cov = g->bmp[j * g->w + i];
+          if (!cov) continue;
+          double lx = pen + g->xoff + i, ly = base + g->yoff + j;
+          int px = (int)floor(T.a * lx + T.c * ly + T.tx + 0.5);
+          int py = (int)floor(T.b * lx + T.d * ly + T.ty + 0.5);
+          if (px < 0 || px >= W || py < 0 || py >= H) continue;
           blend_px(px, py, cr, cg, cb, cov * ca / 255);
         }
       }
@@ -354,16 +365,35 @@ NATIVE(g_clear) {
   return 0;
 }
 
+static void set_name(char *dst, size_t cap, Value *a, int32_t n, const char *fn) {
+  const Value *v = arg_at(a, n, 0);
+  if (v->tag == T_STR) snprintf(dst, cap, "%s", v->v.s->data);
+  else lr_checkstr(a, n, 0, fn);
+}
+
 NATIVE(g_setLineWidth) { line_w = num_at(a, n, 0, "setLineWidth"); return 0; }
 NATIVE(g_getLineWidth) { return ret1(flt_v(line_w)); }
 NATIVE(g_setPointSize) { point_size = num_at(a, n, 0, "setPointSize"); return 0; }
+NATIVE(g_getPointSize) { return ret1(flt_v(point_size)); }
+NATIVE(g_setLineStyle) { set_name(line_style, sizeof line_style, a, n, "setLineStyle"); return 0; }
+NATIVE(g_getLineStyle) { return ret1(str_v(str_cstr(line_style))); }
+NATIVE(g_setLineJoin) { set_name(line_join, sizeof line_join, a, n, "setLineJoin"); return 0; }
+NATIVE(g_getLineJoin) { return ret1(str_v(str_cstr(line_join))); }
+
+static int blend_from_name(const char *name) {
+  for (size_t i = 0; i < sizeof blend_names / sizeof blend_names[0]; i++)
+    if (strcmp(name, blend_names[i]) == 0) return (int)i;
+  return BLEND_ALPHA;
+}
 
 NATIVE(g_setBlendMode) {
-  add_blend = strcmp(lr_checkstr(a, n, 0, "setBlendMode")->data, "add") == 0;
+  blend_mode = blend_from_name(lr_checkstr(a, n, 0, "setBlendMode")->data);
+  const Value *alpha = arg_at(a, n, 1);
+  alpha_mode = !(alpha->tag == T_STR && strcmp(alpha->v.s->data, "none") == 0);
   return 0;
 }
 
-NATIVE(g_getBlendMode) { return ret1(str_v(str_cstr(add_blend ? "add" : "alpha"))); }
+NATIVE(g_getBlendMode) { return ret1(str_v(str_cstr(blend_names[blend_mode]))); }
 
 static void rect_outline(const double *p, double w) {
   for (int i = 0; i < 4; i++) {
@@ -480,11 +510,11 @@ NATIVE(g_points) {
 
 NATIVE(g_print) {
   LStr *s = lr_checkstr(a, n, 0, "print");
-  double x = opt_num(a, n, 1, 0), y = opt_num(a, n, 2, 0), sx = opt_num(a, n, 4, 1);
-  double dx, dy;
+  double x = opt_num(a, n, 1, 0), y = opt_num(a, n, 2, 0), r = opt_num(a, n, 3, 0);
+  double sx = opt_num(a, n, 4, 1), sy = opt_num(a, n, 5, sx);
+  double ox = opt_num(a, n, 6, 0), oy = opt_num(a, n, 7, 0);
   ensure_fb();
-  xform(x, y, &dx, &dy);
-  draw_text(font_variant(cur_font, mscale() * sx), s->data, dx, dy);
+  draw_text(cur_font, s->data, mat_mul(M, text_mat(x, y, r, sx, sy, ox, oy)));
   return 0;
 }
 
@@ -535,20 +565,20 @@ NATIVE(g_printf) {
   LStr *s = lr_checkstr(a, n, 0, "printf");
   double x = num_at(a, n, 1, "printf"), y = num_at(a, n, 2, "printf"), limit = num_at(a, n, 3, "printf");
   const char *align = arg_at(a, n, 4)->tag == T_STR ? a[4].v.s->data : "left";
+  double r = opt_num(a, n, 5, 0), sx = opt_num(a, n, 6, 1), sy = opt_num(a, n, 7, sx);
+  double ox = opt_num(a, n, 8, 0), oy = opt_num(a, n, 9, 0);
   char **lines;
   int count;
   ensure_fb();
-  double ms = mscale();
   Font *base = cur_font;
   wrap_lines(base, s->data, limit, &lines, &count);
-  Font *f = font_variant(base, ms);
+  Mat T = mat_mul(M, text_mat(x, y, r, sx, sy, ox, oy));
   for (int i = 0; i < count; i++) {
     double w = text_width(base, lines[i]), off = 0;
     if (strcmp(align, "center") == 0) off = (limit - w) / 2;
     else if (strcmp(align, "right") == 0) off = limit - w;
-    double dx, dy;
-    xform(x + off, y + i * line_height(base), &dx, &dy);
-    draw_text(f, lines[i], dx, dy);
+    Mat line = mat_mul(T, (Mat){ 1, 0, 0, 1, off, i * line_height(base) });
+    draw_text(base, lines[i], line);
     free(lines[i]);
   }
   free(lines);
@@ -597,6 +627,7 @@ static Font *font_arg(Value *a, int32_t n) { return (Font *)(intptr_t)lr_checkin
 NATIVE(g_setfont) { cur_font = font_arg(a, n); return 0; }
 NATIVE(g_fontwidth) { return ret1(NUMF(text_width(font_arg(a, n), lr_checkstr(a, n, 1, "getWidth")->data))); }
 NATIVE(g_fontheight) { Font *f = font_arg(a, n); return ret1(NUMF(floor(line_height(f) + 0.5))); }
+NATIVE(g_fontlineheight) { Font *f = font_arg(a, n); return ret1(NUMF(line_height(f))); }
 NATIVE(g_fontascent) { Font *f = font_arg(a, n); return ret1(NUMF(f->ascent * f->scale)); }
 
 NATIVE(g_imgnew) {
@@ -718,17 +749,19 @@ void open_love(void) {
   lib_register(g, "line", g_line); lib_register(g, "polygon", g_polygon); lib_register(g, "points", g_points);
   lib_register(g, "print", g_print); lib_register(g, "printf", g_printf);
   lib_register(g, "setLineWidth", g_setLineWidth); lib_register(g, "getLineWidth", g_getLineWidth);
-  lib_register(g, "setPointSize", g_setPointSize);
+  lib_register(g, "setLineStyle", g_setLineStyle); lib_register(g, "getLineStyle", g_getLineStyle);
+  lib_register(g, "setLineJoin", g_setLineJoin); lib_register(g, "getLineJoin", g_getLineJoin);
+  lib_register(g, "setPointSize", g_setPointSize); lib_register(g, "getPointSize", g_getPointSize);
   lib_register(g, "setBlendMode", g_setBlendMode); lib_register(g, "getBlendMode", g_getBlendMode);
   lib_register(g, "push", g_push); lib_register(g, "pop", g_pop); lib_register(g, "origin", g_origin);
   lib_register(g, "translate", g_translate); lib_register(g, "scale", g_scale); lib_register(g, "rotate", g_rotate);
   lib_register(g, "getWidth", g_getWidth); lib_register(g, "getHeight", g_getHeight);
   lib_register(g, "getDimensions", g_getDimensions);
   lib_register(g, "getDPIScale", one);
-  lib_register(g, "setLineStyle", noop); lib_register(g, "setDefaultFilter", noop);
+  lib_register(g, "setDefaultFilter", noop);
   lib_register(g, "_fontnew", g_fontnew); lib_register(g, "_setfont", g_setfont);
   lib_register(g, "_fontwidth", g_fontwidth); lib_register(g, "_fontheight", g_fontheight);
-  lib_register(g, "_fontascent", g_fontascent);
+  lib_register(g, "_fontlineheight", g_fontlineheight); lib_register(g, "_fontascent", g_fontascent);
   lib_register(g, "_imgnew", g_imgnew); lib_register(g, "_drawimg", g_drawimg);
 
   Table *k = sub_table(love, "keyboard");
