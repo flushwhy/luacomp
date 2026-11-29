@@ -44,6 +44,10 @@ jobs:
       - name: Run leak regression checks
         run: opam exec -- sh tests/leak.sh
 
+      - name: Build examples
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: opam exec -- sh examples/build.sh
+
       - name: Package release archives
         if: startsWith(github.ref, 'refs/tags/v')
         run: sh scripts/package.sh artifacts linux
@@ -98,6 +102,11 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\memory-advisor.ps1
 
+      - name: Build examples
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\build.ps1
+
       - name: Package release archives
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -130,6 +139,10 @@ jobs:
 
       - name: Run correctness tests
         run: opam exec -- sh tests/run.sh
+
+      - name: Build examples
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: opam exec -- sh examples/build.sh
 
       - name: Package release archives
         if: startsWith(github.ref, 'refs/tags/v')

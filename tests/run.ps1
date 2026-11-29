@@ -25,7 +25,8 @@ $stagedAssets = Join-Path (Join-Path $exampleBin "spaceforge") "assets"
 Remove-Item -Recurse -Force $stagedAssets -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force (Join-Path $exampleBin "assets") -ErrorAction SilentlyContinue
 & (Join-Path $root "examples\build.ps1")
-if ($LASTEXITCODE -ne 0) {
+$examplesBuilt = $LASTEXITCODE -eq 0
+if (-not $examplesBuilt) {
   Write-Host "FAIL  examples build"
   $fail++
 } elseif (-not (Test-Path (Join-Path $stagedAssets "backdrop.png"))) {
@@ -45,6 +46,32 @@ if ($LASTEXITCODE -ne 0) {
       $pass++
     } else {
       Write-Host "FAIL  spaceforge assets from $($where[0]) (exit $code)"
+      $output | ForEach-Object { Write-Host $_ }
+      $fail++
+    }
+  }
+}
+
+# Endless bullet-hell self-check. Covers deterministic rounds, high-round
+# bounds, and restart memory stability in the compiled example.
+if ($examplesBuilt) {
+  $bulletExe = Join-Path $exampleBin "bullethell.exe"
+  if (-not (Test-Path $bulletExe)) { $bulletExe = Join-Path $exampleBin "bullethell" }
+  if (-not (Test-Path $bulletExe)) {
+    Write-Host "FAIL  bullethell example missing"
+    $fail++
+  } else {
+    $env:BULLETHELL_SELFTEST = "1"
+    $env:LOVE_FRAMES = "1"
+    Push-Location $exampleBin
+    try { $output = @(& $bulletExe 2>&1); $code = $LASTEXITCODE }
+    finally { Pop-Location }
+    Remove-Item Env:BULLETHELL_SELFTEST, Env:LOVE_FRAMES -ErrorAction SilentlyContinue
+    if ($code -eq 0 -and ($output -match 'SELFTEST OK')) {
+      Write-Host "ok    bullethell selftest"
+      $pass++
+    } else {
+      Write-Host "FAIL  bullethell selftest (exit $code)"
       $output | ForEach-Object { Write-Host $_ }
       $fail++
     }

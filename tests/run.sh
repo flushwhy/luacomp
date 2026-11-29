@@ -44,6 +44,7 @@ if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
   example_bin="$(pwd)/examples/bin"
   staged="$example_bin/spaceforge/assets"
   rm -rf "$staged" "$example_bin/assets"
+  examples_ok=0
   if ! examples/build.sh > "$tmp/examples-build.txt" 2>&1; then
     echo "FAIL  examples build"
     cat "$tmp/examples-build.txt"
@@ -52,6 +53,7 @@ if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
     echo "FAIL  spaceforge asset staging"
     fail=$((fail+1))
   else
+    examples_ok=1
     exe="$example_bin/spaceforge"
     [ -f "$exe.exe" ] && exe="$exe.exe"
     root_dir="$(pwd)"
@@ -70,6 +72,28 @@ if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
         fail=$((fail+1))
       fi
     done
+  fi
+
+  # Endless bullet-hell self-check. Covers deterministic rounds, high-round
+  # bounds, and restart memory stability in the compiled example.
+  if [ "$examples_ok" -eq 1 ]; then
+    bullet="$example_bin/bullethell"
+    [ -f "$bullet.exe" ] && bullet="$bullet.exe"
+    if [ ! -f "$bullet" ]; then
+      echo "FAIL  bullethell example missing"
+      fail=$((fail+1))
+    else
+      (cd "$example_bin" && BULLETHELL_SELFTEST=1 LOVE_FRAMES=1 "$bullet" > "$tmp/bullethell.txt" 2>&1)
+      code=$?
+      if [ "$code" -eq 0 ] && grep -q 'SELFTEST OK' "$tmp/bullethell.txt"; then
+        echo "ok    bullethell selftest"
+        pass=$((pass+1))
+      else
+        echo "FAIL  bullethell selftest (exit $code)"
+        cat "$tmp/bullethell.txt"
+        fail=$((fail+1))
+      fi
+    fi
   fi
 fi
 
