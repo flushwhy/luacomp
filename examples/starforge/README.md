@@ -1,6 +1,6 @@
 # Starforge
 
-Starforge replaces Infinite Barrage. It is an endless space-wave game built only
+Starforge is an endless space-wave game built only
 from LÖVE primitives: no assets, no fixed level count, and no external files. A
 block-built spacewalker fights scrap drones, ring shooters, and weavers. Every
 fifth wave is a core with a health bar and rotating attacks. Difficulty rises for

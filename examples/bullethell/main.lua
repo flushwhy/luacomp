@@ -1,40 +1,46 @@
--- Infinite Barrage: an endless bullet hell built only from LÖVE primitives.
--- Every round is generated from its number, so the game never needs assets.
+-- Last Block: a top-down survival game built only from LÖVE primitives.
+-- The town is generated from a seed, zombies arrive in endless waves, and the
+-- blocky walker collects ammo, health, and weapon upgrades instead of coins.
 
 local W, H = 800, 600
+local TILE = 32
+local MAP = 60
+local WORLD = MAP * TILE
 local TAU = math.pi * 2
+local MAX_ZOMBIES = 90
+local MAX_BULLETS = 400
+local MAX_PICKUPS = 80
 local g = love.graphics
 local atan2 = math.atan2 or math.atan
 
 local palette = {
   { 1.0, 0.35, 0.40 },
-  { 1.0, 0.80, 0.30 },
-  { 0.45, 1.0, 0.55 },
-  { 0.55, 0.65, 1.0 },
-  { 1.0, 0.45, 1.0 },
+  { 1.0, 0.78, 0.30 },
+  { 0.45, 1.0, 0.62 },
+  { 0.52, 0.66, 1.0 },
+  { 1.0, 0.46, 0.95 },
 }
 
-local SHOP_X, SHOP_Y = 58, 512
-local SHOP_RANGE2 = 55 * 55
-local TURRET_RANGE2 = 270 * 270
-local MAX_TURRETS = 4
+local pickup_colors = {
+  ammo = { 1.0, 0.82, 0.25 },
+  health = { 0.35, 1.0, 0.55 },
+  rapid = { 0.35, 0.85, 1.0 },
+  spread = { 0.85, 0.55, 1.0 },
+  damage = { 1.0, 0.45, 0.35 },
+}
 
 local player = {}
-local bullets = { player = {}, enemy = {} }
-local enemies, sparks, queue, stars, turrets = {}, {}, {}, {}, {}
+local bullets, zombies, pickups, sparks = {}, {}, {}, {}
+local buildings, solid = {}, {}
 local fonts = {}
 local seed = 7654321
+local run_seed = 20261129
 local visual_t = 0
-local round, score, best, coins = 1, 0, 0, 0
-local phase, phase_clock, banner, shake = "spawn", 0, 0, 0
+local wave, score, best = 1, 0, 0
+local wave_clock, spawn_clock, banner, shake = 0, 0, 0, 0
 local paused, state = false, "play"
-
-local shop_items = {
-  { name = "Rapid Coil", desc = "shoot faster", price = 25, max = 3 },
-  { name = "Side Guns", desc = "wider spread", price = 35, max = 2 },
-  { name = "Heavy Core", desc = "+1 damage", price = 55, max = 3 },
-  { name = "Turret", desc = "press T to place", price = 40, max = 9 },
-}
+local cam_x, cam_y = 0, 0
+local spawn_rng
 
 local function clamp(value, low, high)
   if value < low then return low end
@@ -47,22 +53,114 @@ local function dist2(ax, ay, bx, by)
   return dx * dx + dy * dy
 end
 
-local function near_shop()
-  return dist2(player.x, player.y, SHOP_X, SHOP_Y) < SHOP_RANGE2
-end
-
--- Small deterministic generator. Keeps patterns repeatable without math.random.
+-- Visual randomness only. The town and waves use their own seeded streams.
 local function rand()
   seed = (seed * 16807) % 2147483647
   if seed == 0 then seed = 1 end
   return seed / 2147483647
 end
 
+local function make_rng(start)
+  local value = start % 2147483647
+  if value == 0 then value = 1 end
+  return function()
+    value = (value * 16807) % 2147483647
+    if value == 0 then value = 1 end
+    return value / 2147483647
+  end
+end
+
+local function is_road(tx, ty)
+  return tx % 6 <= 1 or ty % 6 <= 1
+end
+
+local function random_road_point(rng)
+  for _ = 1, 80 do
+    local tx = math.floor(rng() * MAP)
+    local ty = math.floor(rng() * MAP)
+    if is_road(tx, ty) then
+      return (tx + 0.5) * TILE, (ty + 0.5) * TILE
+    end
+  end
+  return WORLD / 2, WORLD / 2
+end
+
+local function is_solid_tile(tx, ty)
+  if tx < 0 or ty < 0 or tx >= MAP or ty >= MAP then return true end
+  return solid[ty * MAP + tx + 1] == true
+end
+
+local function blocked(x, y)
+  return is_solid_tile(math.floor(x / TILE), math.floor(y / TILE))
+end
+
+local function can_move(x, y, r)
+  return not blocked(x - r, y - r) and not blocked(x + r, y - r)
+    and not blocked(x - r, y + r) and not blocked(x + r, y + r)
+end
+
+local function add_building(tx, ty, tw, th, rng)
+  for y = ty, ty + th - 1 do
+    for x = tx, tx + tw - 1 do
+      solid[y * MAP + x + 1] = true
+    end
+  end
+  buildings[#buildings + 1] = {
+    x = tx * TILE, y = ty * TILE,
+    w = tw * TILE, h = th * TILE,
+    hue = 1 + math.floor(rng() * #palette),
+  }
+end
+
+local function add_supply(x, y, kind)
+  if #pickups >= MAX_PICKUPS then return end
+  pickups[#pickups + 1] = {
+    x = x, y = y, kind = kind,
+    life = 55, phase = rand() * TAU,
+  }
+end
+
+local function generate_world(world_seed)
+  buildings, solid = {}, {}
+  local rng = make_rng(world_seed)
+
+  for by = 0, MAP / 6 - 1 do
+    for bx = 0, MAP / 6 - 1 do
+      local x0, y0 = bx * 6 + 2, by * 6 + 2
+      local roll = rng()
+      if roll < 0.10 then
+        -- Empty lot: a break in the skyline.
+      elseif roll < 0.70 then
+        local tw = rng() < 0.5 and 3 or 4
+        local th = rng() < 0.5 and 3 or 4
+        add_building(x0, y0, tw, th, rng)
+      elseif rng() < 0.5 then
+        add_building(x0, y0, 2, 4, rng)
+        add_building(x0 + 2, y0 + 1, 2, 3, rng)
+      else
+        add_building(x0, y0, 4, 2, rng)
+        add_building(x0 + 1, y0 + 2, 3, 2, rng)
+      end
+    end
+  end
+
+  for _ = 1, 26 do
+    local x, y = random_road_point(rng)
+    local roll = rng()
+    local kind = "ammo"
+    if roll > 0.80 then kind = "health"
+    elseif roll > 0.66 then kind = "rapid"
+    elseif roll > 0.53 then kind = "spread"
+    elseif roll > 0.40 then kind = "damage" end
+    add_supply(x, y, kind)
+  end
+end
+
 local function add_sparks(x, y, red, green, blue, count)
   for _ = 1, count do
     local angle = rand() * TAU
-    local speed = 45 + rand() * 180
-    local life = 0.3 + rand() * 0.5
+    local speed = 40 + rand() * 150
+    local life = 0.2 + rand() * 0.4
     sparks[#sparks + 1] = {
       x = x, y = y,
       vx = math.cos(angle) * speed,
@@ -73,197 +171,88 @@ local function add_sparks(x, y, red, green, blue, count)
   end
 end
 
-local function item_level(index)
-  if index == 1 then return player.fire_level end
-  if index == 2 then return player.side_level end
-  if index == 3 then return player.damage - 1 end
-  return player.turret_stock
-end
-
-local function item_price(index)
-  local step = index == 4 and 10 or 15
-  return shop_items[index].price + item_level(index) * step
-end
-
-local function buy_item(index)
-  local item = shop_items[index]
-  if not item then return false end
-  local level = item_level(index)
-  if level >= item.max then return false end
-  local price = item_price(index)
-  if coins < price then return false end
-
-  coins = coins - price
-  if index == 1 then player.fire_level = player.fire_level + 1
-  elseif index == 2 then player.side_level = player.side_level + 1
-  elseif index == 3 then player.damage = player.damage + 1
-  else player.turret_stock = player.turret_stock + 1 end
-  add_sparks(SHOP_X, SHOP_Y, 1, 0.85, 0.25, 12)
-  return true
-end
-
-local function place_turret()
-  if player.turret_stock <= 0 or #turrets >= MAX_TURRETS then return false end
-  player.turret_stock = player.turret_stock - 1
-  turrets[#turrets + 1] = {
-    x = player.x, y = player.y + 12,
-    angle = -math.pi / 2, cooldown = 0, life = 14,
-  }
-  add_sparks(player.x, player.y + 12, 0.4, 0.9, 1, 8)
-  return true
-end
-
-local function add_enemy_bullet(x, y, angle, speed, radius, hue, spin)
-  bullets.enemy[#bullets.enemy + 1] = {
-    x = x, y = y,
-    angle = angle, speed = speed,
-    r = radius, hue = hue, spin = spin or 0,
-  }
-end
-
-local function add_player_bullet(x, y, vx, vy, damage)
-  bullets.player[#bullets.player + 1] = {
-    x = x, y = y, vx = vx, vy = vy, r = 4, dmg = damage or 1,
-  }
-end
-
-local function aimed(e, speed, spread, count, hue)
-  local base = atan2(player.y - e.y, player.x - e.x)
-  local start = base - (count - 1) * spread * 0.5
-  for i = 1, count do
-    add_enemy_bullet(e.x, e.y, start + (i - 1) * spread, speed, 5, hue, 0)
-  end
-end
-
-local function ring(e, count, speed, offset, hue, spin)
-  for i = 1, count do
-    local angle = offset + (i - 1) * TAU / count
-    add_enemy_bullet(e.x, e.y, angle, speed, 5, hue, spin)
-  end
-end
-
-local function plan_round(number)
-  queue = {}
-  phase = "spawn"
-  phase_clock = 0
+local function start_wave(number)
+  wave = number
+  wave_clock = 0
+  spawn_clock = 0.4
   banner = 2.0
-
-  if number % 5 == 0 then
-    queue[1] = {
-      t = 0.7, kind = "boss", x = W / 2,
-      hp = 24 + number * 5, score = 1200 + number * 180,
-    }
-    return
-  end
-
-  -- Rounds come only from their number. Visual randomness uses the global
-  -- seed, so drawing or particles can never shift an upcoming formation.
-  local rng_seed = (number * 7919 + 104729) % 2147483647
-  if rng_seed == 0 then rng_seed = 1 end
-  local function next_value()
-    rng_seed = (rng_seed * 16807) % 2147483647
-    if rng_seed == 0 then rng_seed = 1 end
-    return rng_seed / 2147483647
-  end
-
-  local step = math.max(0.28, 0.85 - number * 0.03)
-  local count = 4 + math.min(number, 14)
-  for i = 1, count do
-    local roll = next_value()
-    local kind = "drone"
-    if roll > 0.70 then kind = "spinner" end
-    if roll > 0.88 then kind = "weaver" end
-    queue[#queue + 1] = {
-      t = 0.3 + i * step,
-      kind = kind,
-      x = 70 + next_value() * (W - 140),
-      hp = 2 + math.floor(number / 4),
-      score = 80 + number * 12,
-    }
-  end
+  spawn_rng = make_rng(run_seed + number * 7919)
 end
 
-local function spawn_enemy(item)
-  local phase = 0
-  if item.kind == "boss" then phase = 0.5
-  elseif item.kind == "spinner" then phase = 1.7
-  elseif item.kind == "weaver" then phase = 2.9 end
-  local e = {
-    kind = item.kind, x = item.x, y = -30,
-    hp = item.hp, max_hp = item.hp,
-    score = item.score,
-    t = 0, next = 0.6, phase_angle = (item.x * 0.017 + phase) % TAU,
-    r = 14, hue = 1,
+local function spawn_zombie()
+  if #zombies >= MAX_ZOMBIES then return nil end
+
+  local roll = spawn_rng()
+  local tier = math.min(wave, 40)
+  local kind, hp, speed, damage, radius, hue = "walker",
+    2 + math.floor(tier / 4), 46 + tier * 0.8, 8 + math.floor(tier / 5), 11, 2
+  if wave >= 5 and roll > 0.88 then
+    kind, hp, speed, damage, radius, hue = "brute",
+      8 + tier, 32 + tier * 0.5, 18 + math.floor(tier / 4), 16, 4
+  elseif wave >= 3 and roll > 0.62 then
+    kind, hp, speed, damage, radius, hue = "runner",
+      2 + math.floor(tier / 6), 78 + tier * 1.1, 7 + math.floor(tier / 6), 9, 1
+  end
+
+  local x, y = WORLD / 2, WORLD / 2
+  for _ = 1, 30 do
+    local cx, cy = random_road_point(spawn_rng)
+    x, y = cx, cy
+    if dist2(x, y, player.x, player.y) > 280 * 280 then break end
+  end
+
+  local zombie = {
+    x = x, y = y, kind = kind,
+    hp = hp, max_hp = hp,
+    speed = speed, damage = damage,
+    r = radius, hue = hue,
+    score = 40 + tier * 8,
+    attack = 0, angle = 0,
   }
-  if e.kind == "boss" then
-    e.y, e.r, e.hue = 90, 36, 5
-  elseif e.kind == "spinner" then
-    e.r, e.hue = 18, 4
-  elseif e.kind == "weaver" then
-    e.r, e.hue = 16, 3
-  end
-  enemies[#enemies + 1] = e
+  zombies[#zombies + 1] = zombie
+  return zombie
 end
 
-local function update_enemy(e, dt)
-  e.t = e.t + dt
-  local speed_step = math.min(round, 40) * 2
-
-  if e.kind == "boss" then
-    e.x = W / 2 + math.sin(e.t * 0.7) * 210
-    e.y = 105 + math.sin(e.t * 1.4) * 22
-    if e.t >= e.next then
-      local mode = math.floor(e.t / 1.5) % 3
-      if mode == 0 then
-        ring(e, 18, 150 + speed_step, e.t * 1.3, 5, 0.25)
-      elseif mode == 1 then
-        aimed(e, 210 + speed_step, 0.16, 5, 1)
-      else
-        ring(e, 12, 190 + speed_step, -e.t * 1.8, 2, -0.4)
-      end
-      e.next = e.t + math.max(0.35, 0.9 - round * 0.012)
-    end
-
-  elseif e.kind == "spinner" then
-    e.y = math.min(140, e.y + 45 * dt)
-    e.x = e.x + math.sin(e.t * 1.6 + e.phase_angle) * 35 * dt
-    if e.t >= e.next then
-      ring(e, 10, 130 + speed_step, e.t * 0.9 + e.phase_angle, 4, 0.18)
-      e.next = e.t + math.max(0.7, 1.6 - round * 0.02)
-    end
-
-  elseif e.kind == "weaver" then
-    e.y = e.y + 70 * dt
-    e.x = W / 2 + math.sin(e.t * 1.9 + e.phase_angle) * 260
-    if e.t >= e.next then
-      aimed(e, 180 + speed_step, 0.22, 3, 3)
-      e.next = e.t + math.max(0.6, 1.35 - round * 0.018)
-    end
-
-  else
-    e.y = e.y + (95 + math.min(round, 20) * 4) * dt
-    e.x = e.x + math.sin(e.t * 2.2 + e.phase_angle) * 55 * dt
-    if e.t >= e.next then
-      aimed(e, 165 + speed_step, 0, 1, 1)
-      e.next = e.t + math.max(0.5, 1.25 - round * 0.015)
-    end
+local function update_wave(dt)
+  wave_clock = wave_clock + dt
+  spawn_clock = spawn_clock - dt
+  if spawn_clock <= 0 then
+    local count = 1 + math.floor(wave / 4)
+    if count > 4 then count = 4 end
+    for _ = 1, count do spawn_zombie() end
+    spawn_clock = math.max(0.45, 1.7 - wave * 0.06)
   end
-
-  if e.kind ~= "boss" and e.y > H + 40 then e.hp = 0 end
+  if wave_clock >= 24 then start_wave(wave + 1) end
 end
 
-local function update_enemies(dt)
-  local i = 1
-  while i <= #enemies do
-    local e = enemies[i]
-    update_enemy(e, dt)
-    if e.hp <= 0 then
-      enemies[i] = enemies[#enemies]
-      enemies[#enemies] = nil
-    else
-      i = i + 1
-    end
+local function add_bullet(x, y, angle, speed, damage)
+  if #bullets >= MAX_BULLETS then return end
+  bullets[#bullets + 1] = {
+    x = x, y = y,
+    vx = math.cos(angle) * speed,
+    vy = math.sin(angle) * speed,
+    life = 1.3, dmg = damage, r = 3,
+  }
+end
+
+local function fire()
+  player.cooldown = math.max(0.055, 0.18 - player.rapid * 0.03)
+  player.ammo = player.ammo - 1
+  local damage = 1 + player.damage
+  local angle = player.angle
+  local x = player.x + math.cos(angle) * 13
+  local y = player.y + math.sin(angle) * 13
+
+  add_bullet(x, y, angle, 720, damage)
+  if player.spread >= 1 then
+    add_bullet(x, y, angle - 0.16, 700, damage)
+    add_bullet(x, y, angle + 0.16, 700, damage)
   end
+  if player.spread >= 2 then
+    add_bullet(x, y, angle - 0.32, 680, damage)
+    add_bullet(x, y, angle + 0.32, 680, damage)
+  end
+  add_sparks(x, y, 1, 0.9, 0.5, 2)
 end
 
 local function update_player(dt)
@@ -282,178 +271,170 @@ local function update_player(dt)
   end
 
   player.moving = dx ~= 0 or dy ~= 0
-  if dx < 0 then player.face = -1 elseif dx > 0 then player.face = 1 end
-  if player.moving then
-    player.walk = player.walk + dt * 12
-  else
-    player.walk = 0
+  if player.moving then player.walk = player.walk + dt * 11
+  else player.walk = 0 end
+
+  local speed = keyboard.isDown("lshift", "rshift") and 130 or 215
+  local nx = player.x + dx * speed * dt
+  local ny = player.y + dy * speed * dt
+  if can_move(nx, player.y, player.r) then player.x = nx end
+  if can_move(player.x, ny, player.r) then player.y = ny end
+
+  local mouse_down = love.mouse.isDown(1)
+  local mx, my = love.mouse.getPosition()
+  if mouse_down and (mx ~= 0 or my ~= 0) then
+    player.angle = atan2(my + cam_y - player.y, mx + cam_x - player.x)
+  elseif player.moving then
+    player.angle = atan2(dy, dx)
   end
 
-  player.focus = keyboard.isDown("lshift", "rshift")
-  local speed = player.focus and 135 or 310
-  player.x = clamp(player.x + dx * speed * dt, 16, W - 16)
-  player.y = clamp(player.y + dy * speed * dt, 24, H - 24)
-
-  if keyboard.isDown("z", "space") and player.cooldown <= 0 then
-    player.cooldown = math.max(0.025, 0.07 - player.fire_level * 0.012)
-    local damage = player.damage
-    local gap = player.focus and 5 or 12
-    add_player_bullet(player.x - gap, player.y - 12, 0, -760, damage)
-    add_player_bullet(player.x + gap, player.y - 12, 0, -760, damage)
-    if not player.focus then
-      add_player_bullet(player.x - 21, player.y, -120, -700, damage)
-      add_player_bullet(player.x + 21, player.y, 120, -700, damage)
-    end
-    if player.side_level >= 1 then
-      add_player_bullet(player.x - 30, player.y + 4, -180, -560, damage)
-      add_player_bullet(player.x + 30, player.y + 4, 180, -560, damage)
-    end
-    if player.side_level >= 2 then
-      add_player_bullet(player.x - 38, player.y + 10, -260, -430, damage)
-      add_player_bullet(player.x + 38, player.y + 10, 260, -430, damage)
-    end
+  if (keyboard.isDown("z", "space") or mouse_down)
+      and player.cooldown <= 0 and player.ammo > 0 then
+    fire()
   end
 end
 
-local function update_bullets(dt)
-  local shots = bullets.player
-  local i = 1
-  while i <= #shots do
-    local b = shots[i]
-    b.x = b.x + b.vx * dt
-    b.y = b.y + b.vy * dt
-    if b.y < -20 or b.x < -20 or b.x > W + 20 then
-      shots[i] = shots[#shots]
-      shots[#shots] = nil
-    else
-      i = i + 1
-    end
-  end
-
-  local enemy_shots = bullets.enemy
-  i = 1
-  while i <= #enemy_shots do
-    local b = enemy_shots[i]
-    b.angle = b.angle + b.spin * dt
-    b.x = b.x + math.cos(b.angle) * b.speed * dt
-    b.y = b.y + math.sin(b.angle) * b.speed * dt
-    if b.x < -40 or b.x > W + 40 or b.y < -40 or b.y > H + 40 then
-      enemy_shots[i] = enemy_shots[#enemy_shots]
-      enemy_shots[#enemy_shots] = nil
-    else
-      i = i + 1
-    end
-  end
-end
-
-local function update_turrets(dt)
-  local i = 1
-  while i <= #turrets do
-    local t = turrets[i]
-    t.life = t.life - dt
-    t.cooldown = t.cooldown - dt
-    if t.life <= 0 then
-      turrets[i] = turrets[#turrets]
-      turrets[#turrets] = nil
-    else
-      local target, closest = nil, TURRET_RANGE2
-      for _, e in ipairs(enemies) do
-        local d2 = dist2(t.x, t.y, e.x, e.y)
-        if d2 < closest then
-          target, closest = e, d2
-        end
-      end
-      if target then
-        t.angle = atan2(target.y - t.y, target.x - t.x)
-        if t.cooldown <= 0 then
-          t.cooldown = 0.32
-          local vx = math.cos(t.angle) * 640
-          local vy = math.sin(t.angle) * 640
-          add_player_bullet(t.x + math.cos(t.angle) * 12,
-            t.y + math.sin(t.angle) * 12, vx, vy, 1)
-        end
-      else
-        t.angle = -math.pi / 2
-      end
-      i = i + 1
-    end
-  end
-end
-
-local function hit_enemies()
-  local shots = bullets.player
-  local i = 1
-  while i <= #shots do
-    local b = shots[i]
-    local hit = false
-    local j = 1
-    while j <= #enemies do
-      local e = enemies[j]
-      local radius = e.r + b.r
-      if dist2(b.x, b.y, e.x, e.y) < radius * radius then
-        e.hp = e.hp - (b.dmg or 1)
-        add_sparks(b.x, b.y, 0.6, 0.9, 1.0, 3)
-        hit = true
-        if e.hp <= 0 then
-          score = score + e.score
-          coins = coins + (e.kind == "boss" and 80 or 6 + math.min(round, 20))
-          if e.kind == "boss" then
-            add_sparks(e.x, e.y, 1.0, 0.6, 0.3, 60)
-            shake = 1.2
-          else
-            add_sparks(e.x, e.y, 1.0, 0.7, 0.3, 14)
-            shake = math.max(shake, 0.25)
-          end
-          enemies[j] = enemies[#enemies]
-          enemies[#enemies] = nil
-        end
-        break
-      end
-      j = j + 1
-    end
-    if hit then
-      shots[i] = shots[#shots]
-      shots[#shots] = nil
-    else
-      i = i + 1
-    end
-  end
-end
-
-local function hurt_player()
-  if player.invuln > 0 then return end
-  player.lives = player.lives - 1
-  player.invuln = 2.2
-  shake = 1
-  bullets.enemy = {}
-  add_sparks(player.x, player.y, 0.3, 0.8, 1.0, 34)
-  if player.lives <= 0 then
+local function hurt_player(amount)
+  if player.invuln > 0 or state ~= "play" then return end
+  player.hp = player.hp - amount
+  player.invuln = 0.35
+  shake = 0.7
+  add_sparks(player.x, player.y, 1, 0.3, 0.3, 8)
+  if player.hp <= 0 then
+    player.hp = 0
     state = "gameover"
     best = math.max(best, score)
   end
 end
 
-local function hit_player()
-  if player.invuln > 0 then return end
-  for _, b in ipairs(bullets.enemy) do
-    local radius = b.r + 4
-    if dist2(b.x, b.y, player.x, player.y) < radius * radius then
-      hurt_player()
-      return
+local function update_zombies(dt)
+  for i = #zombies, 1, -1 do
+    local z = zombies[i]
+    z.attack = math.max(0, z.attack - dt)
+    if z.hp <= 0 then
+      zombies[i] = zombies[#zombies]
+      zombies[#zombies] = nil
+    else
+      local dx, dy = player.x - z.x, player.y - z.y
+      local d2 = dx * dx + dy * dy
+      if d2 > 1 then
+        local d = math.sqrt(d2)
+        dx, dy = dx / d, dy / d
+      else
+        dx, dy = 0, 0
+      end
+      z.angle = atan2(dy, dx)
+
+      local moved = false
+      local nx = z.x + dx * z.speed * dt
+      if can_move(nx, z.y, z.r) then z.x, moved = nx, true end
+      local ny = z.y + dy * z.speed * dt
+      if can_move(z.x, ny, z.r) then z.y, moved = ny, true end
+      if not moved and (dx ~= 0 or dy ~= 0) then
+        local sx, sy = -dy, dx
+        local ax = z.x + sx * z.speed * dt
+        local ay = z.y + sy * z.speed * dt
+        if can_move(ax, z.y, z.r) then z.x = ax end
+        if can_move(z.x, ay, z.r) then z.y = ay end
+      end
+
+      local reach = z.r + player.r + 4
+      if d2 < reach * reach and z.attack <= 0 then
+        hurt_player(z.damage)
+        z.attack = 0.8
+      end
     end
   end
-  for _, e in ipairs(enemies) do
-    local radius = e.r + 6
-    if dist2(e.x, e.y, player.x, player.y) < radius * radius then
-      hurt_player()
-      return
+end
+
+local function drop_pickup(x, y)
+  local roll = rand()
+  local kind
+  if roll < 0.64 then kind = "ammo"
+  elseif roll < 0.90 then kind = "health"
+  else
+    local upgrades = { "rapid", "spread", "damage" }
+    kind = upgrades[math.floor(rand() * 3) + 1]
+  end
+  if #pickups >= MAX_PICKUPS then return end
+  pickups[#pickups + 1] = {
+    x = x, y = y, kind = kind,
+    life = 22, phase = rand() * TAU,
+  }
+end
+
+local function kill_zombie(index)
+  local z = zombies[index]
+  score = score + z.score
+  add_sparks(z.x, z.y, 0.4, 1, 0.5, 10)
+  drop_pickup(z.x, z.y)
+  zombies[index] = zombies[#zombies]
+  zombies[#zombies] = nil
+end
+
+local function update_bullets(dt)
+  for i = #bullets, 1, -1 do
+    local b = bullets[i]
+    b.x = b.x + b.vx * dt
+    b.y = b.y + b.vy * dt
+    b.life = b.life - dt
+
+    local dead = b.life <= 0 or blocked(b.x, b.y)
+    if b.x < 0 or b.y < 0 or b.x > WORLD or b.y > WORLD then dead = true end
+
+    if not dead then
+      for j = #zombies, 1, -1 do
+        local z = zombies[j]
+        local radius = z.r + b.r
+        if dist2(b.x, b.y, z.x, z.y) < radius * radius then
+          z.hp = z.hp - b.dmg
+          add_sparks(b.x, b.y, 1, 0.85, 0.4, 3)
+          dead = true
+          if z.hp <= 0 then kill_zombie(j) end
+          break
+        end
+      end
+    end
+
+    if dead then
+      bullets[i] = bullets[#bullets]
+      bullets[#bullets] = nil
+    end
+  end
+end
+
+local function apply_pickup(pickup)
+  local kind = pickup.kind
+  if kind == "ammo" then
+    player.ammo = math.min(999, player.ammo + 35)
+  elseif kind == "health" then
+    player.hp = math.min(100, player.hp + 30)
+  elseif kind == "rapid" then
+    player.rapid = math.min(3, player.rapid + 1)
+  elseif kind == "spread" then
+    player.spread = math.min(2, player.spread + 1)
+  elseif kind == "damage" then
+    player.damage = math.min(3, player.damage + 1)
+  end
+  add_sparks(pickup.x, pickup.y, 1, 0.9, 0.4, 5)
+end
+
+local function update_pickups(dt)
+  local reach = player.r + 12
+  for i = #pickups, 1, -1 do
+    local pickup = pickups[i]
+    pickup.life = pickup.life - dt
+    if pickup.life <= 0
+        or dist2(pickup.x, pickup.y, player.x, player.y) < reach * reach then
+      if pickup.life > 0 then apply_pickup(pickup) end
+      pickups[i] = pickups[#pickups]
+      pickups[#pickups] = nil
     end
   end
 end
 
 local function update_sparks(dt)
-  local i = 1
-  while i <= #sparks do
+  for i = #sparks, 1, -1 do
     local s = sparks[i]
     s.life = s.life - dt
     s.x = s.x + s.vx * dt
@@ -461,73 +442,37 @@ local function update_sparks(dt)
     if s.life <= 0 then
       sparks[i] = sparks[#sparks]
       sparks[#sparks] = nil
-    else
-      i = i + 1
     end
   end
 end
 
-local function update_stars(dt)
-  for _, star in ipairs(stars) do
-    star.y = star.y + star.speed * dt
-    if star.y > H then
-      star.y = 0
-      star.x = rand() * W
-    end
-  end
+local function update_camera()
+  cam_x = clamp(player.x - W / 2, 0, WORLD - W)
+  cam_y = clamp(player.y - H / 2, 0, WORLD - H)
 end
 
-local function director(dt)
-  if phase == "spawn" then
-    phase_clock = phase_clock + dt
-    while queue[1] and queue[1].t <= phase_clock do
-      spawn_enemy(table.remove(queue, 1))
-    end
-    if #queue == 0 then phase = "fight" end
-
-  elseif phase == "fight" then
-    if #enemies == 0 then
-      phase = "clear"
-      phase_clock = 2.0
-    end
-
-  else
-    phase_clock = phase_clock - dt
-    if phase_clock <= 0 then
-      round = round + 1
-      plan_round(round)
-    end
-  end
-end
-
-local function restart()
+local function restart(seed_override)
+  run_seed = seed_override or tonumber(os.getenv("BULLETHELL_SEED")) or 20261129
   seed = 7654321
-  player.x, player.y = W / 2, 520
-  player.lives, player.invuln, player.cooldown = 3, 0, 0
-  player.focus, player.t = false, 0
-  player.face, player.walk, player.moving = 1, 0, false
-  player.fire_level, player.side_level, player.damage = 0, 0, 1
-  player.turret_stock = 0
-  bullets.player, bullets.enemy = {}, {}
-  enemies, sparks, turrets = {}, {}, {}
-  round, score, coins = 1, 0, 0
-  phase, phase_clock, banner, shake = "spawn", 0, 0, 0
+  player.x, player.y = 30.5 * TILE, 30.5 * TILE
+  player.r = 12
+  player.angle = -math.pi / 2
+  player.hp, player.ammo = 100, 150
+  player.rapid, player.spread, player.damage = 0, 0, 0
+  player.cooldown, player.invuln, player.t = 0, 1, 0
+  player.walk, player.moving = 0, false
+
+  bullets, zombies, pickups, sparks = {}, {}, {}, {}
+  score, banner, shake = 0, 0, 0
   paused, state = false, "play"
 
-  stars = {}
-  for _ = 1, 90 do
-    stars[#stars + 1] = {
-      x = rand() * W, y = rand() * H,
-      speed = 24 + rand() * 80,
-      size = 1 + rand() * 2,
-      alpha = 0.2 + rand() * 0.5,
-    }
-  end
-  plan_round(round)
+  generate_world(run_seed)
+  start_wave(1)
+  update_camera()
 end
 
--- Headless checks for the endless director. Run with BULLETHELL_SELFTEST=1 to
--- verify deterministic spawning, high-round bounds, and stable restarts.
+-- Headless checks. Run with BULLETHELL_SELFTEST=1 to verify the seeded town,
+-- wave spawns, pickups, collision bounds, and restart heap stability.
 local function run_selftest()
   local ok = true
   local function expect(condition, label)
@@ -537,81 +482,72 @@ local function run_selftest()
     end
   end
 
-  restart()
-  seed = 7654321
-  local first = {}
-  for i = 1, 24 do first[i] = rand() end
-  seed = 7654321
-  for i = 1, 24 do
-    if first[i] ~= rand() then
-      expect(false, "deterministic generator")
-      break
-    end
+  restart(20261129)
+  local count, signature = #buildings, 0
+  local first_x, first_y = buildings[1].x, buildings[1].y
+  for _, b in ipairs(buildings) do
+    signature = signature + b.x + b.y * 3 + b.w
   end
-
-  plan_round(1)
-  expect(#queue >= 4, "round 1 schedules enemies")
-  plan_round(5)
-  expect(queue[1] ~= nil and queue[1].kind == "boss", "round 5 schedules a boss")
-  plan_round(17)
-  local first_x, last_kind = queue[1].x, queue[#queue].kind
-  for _ = 1, 25 do rand() end
-  plan_round(17)
-  expect(queue[1].x == first_x and queue[#queue].kind == last_kind,
-    "rounds come from their number")
-  plan_round(100001)
-  expect(#queue == 18, "queue size is capped at high rounds")
-  expect(queue[1].t >= 0.5, "spawn spacing is capped at high rounds")
-
-  round = 100001
-  bullets.enemy, enemies, sparks = {}, {}, {}
-  plan_round(round)
-  phase_clock = 0
-  while #queue > 0 do
-    phase_clock = phase_clock + 0.1
-    director(0.1)
+  local second_signature = 0
+  generate_world(20261129)
+  for _, b in ipairs(buildings) do
+    second_signature = second_signature + b.x + b.y * 3 + b.w
   end
-  expect(#enemies == 18, "high round enemies spawn")
-  for _ = 1, 900 do
-    update_enemies(1 / 60)
+  expect(#buildings == count and buildings[1].x == first_x
+    and buildings[1].y == first_y and second_signature == signature,
+    "town comes from its seed")
+  expect(not blocked(30.5 * TILE, 30.5 * TILE), "player starts on a road")
+  expect(blocked(first_x + TILE / 2, first_y + TILE / 2),
+    "buildings block movement")
+
+  restart(20261129)
+  start_wave(7)
+  local first_zombie = spawn_zombie()
+  local spawn_x, spawn_kind = first_zombie.x, first_zombie.kind
+  restart(20261129)
+  start_wave(7)
+  local second_zombie = spawn_zombie()
+  expect(second_zombie.x == spawn_x and second_zombie.kind == spawn_kind,
+    "wave spawns come from the seed")
+
+  restart(20261129)
+  start_wave(100)
+  for _ = 1, 200 do spawn_zombie() end
+  expect(#zombies <= MAX_ZOMBIES, "zombie list stays capped")
+  for _ = 1, 600 do
+    update_wave(1 / 60)
+    update_zombies(1 / 60)
     update_bullets(1 / 60)
+    update_pickups(1 / 60)
   end
-  expect(#bullets.enemy > 0, "high round emits bullets")
-  expect(#bullets.enemy < 600, "bullet list stays bounded")
+  expect(#zombies <= MAX_ZOMBIES, "late waves stay bounded")
+  expect(#bullets < MAX_BULLETS and #pickups < MAX_PICKUPS,
+    "bullets and pickups stay bounded")
 
-  restart()
-  coins = 0
-  enemies = { { x = 200, y = 100, hp = 1, score = 50, r = 14, kind = "drone" } }
-  bullets.player = { { x = 200, y = 100, vx = 0, vy = 0, r = 4, dmg = 1 } }
-  hit_enemies()
-  expect(coins > 0 and #enemies == 0, "kills award coins")
+  restart(20261129)
+  player.ammo = 10
+  pickups = { { x = player.x, y = player.y, kind = "ammo", life = 20, phase = 0 } }
+  update_pickups(1 / 60)
+  expect(player.ammo > 10 and #pickups == 0, "ammo pickup refills")
 
-  coins = 500
-  expect(buy_item(1) and player.fire_level == 1, "rapid coil purchase")
-  expect(buy_item(3) and player.damage == 2, "heavy core purchase")
-  expect(buy_item(4) and player.turret_stock == 1, "turret purchase")
-  coins = 0
-  expect(not buy_item(2), "shop rejects an empty purse")
+  player.hp = 50
+  pickups = { { x = player.x, y = player.y, kind = "health", life = 20, phase = 0 } }
+  update_pickups(1 / 60)
+  expect(player.hp > 50 and #pickups == 0, "health pickup heals")
 
-  bullets.player = {}
-  enemies = { { x = player.x + 80, y = player.y + 12, hp = 20, score = 10,
-    r = 14, kind = "drone" } }
-  expect(place_turret() and #turrets == 1, "turret placement")
-  update_turrets(1 / 60)
-  expect(#bullets.player > 0, "turret auto-fires")
-
-  restart()
+  restart(20261129)
   collectgarbage()
   local baseline = collectgarbage("count")
-  for i = 1, 120 do
-    plan_round(i)
-    while #queue > 0 do spawn_enemy(table.remove(queue, 1)) end
-    for _ = 1, 45 do
-      update_enemies(1 / 60)
+  for i = 1, 80 do
+    restart(20261129 + i)
+    start_wave(i)
+    for _ = 1, 30 do spawn_zombie() end
+    for _ = 1, 30 do
+      update_zombies(1 / 60)
       update_bullets(1 / 60)
     end
-    restart()
   end
+  restart(20261129)
   collectgarbage()
   local after = collectgarbage("count")
   expect(after <= baseline + 256, "restart heap stays flat")
@@ -627,7 +563,7 @@ function love.load()
     return
   end
 
-  g.setBackgroundColor(0.02, 0.02, 0.06)
+  g.setBackgroundColor(0.03, 0.03, 0.05)
   fonts.small = g.newFont(14)
   fonts.mid = g.newFont(22)
   fonts.big = g.newFont(42)
@@ -636,243 +572,187 @@ end
 
 function love.update(dt)
   visual_t = visual_t + dt
-  update_stars(dt)
   banner = math.max(0, banner - dt)
   shake = math.max(0, shake - dt * 2.5)
+  update_sparks(dt)
 
-  if paused or state ~= "play" then
-    update_sparks(dt)
-    return
-  end
+  if paused or state ~= "play" then return end
 
   update_player(dt)
-  director(dt)
-  update_enemies(dt)
-  update_turrets(dt)
+  update_wave(dt)
+  update_zombies(dt)
   update_bullets(dt)
-  hit_enemies()
-  hit_player()
-  update_sparks(dt)
+  update_pickups(dt)
+  update_camera()
 end
 
-local function draw_stars()
-  for _, star in ipairs(stars) do
-    g.setColor(0.65, 0.75, 1.0, star.alpha)
-    g.rectangle("fill", star.x, star.y, star.size, star.size)
+local function draw_world()
+  local tx0 = math.max(0, math.floor(cam_x / TILE) - 1)
+  local ty0 = math.max(0, math.floor(cam_y / TILE) - 1)
+  local tx1 = math.min(MAP - 1, math.floor((cam_x + W) / TILE) + 1)
+  local ty1 = math.min(MAP - 1, math.floor((cam_y + H) / TILE) + 1)
+
+  for ty = ty0, ty1 do
+    for tx = tx0, tx1 do
+      if is_road(tx, ty) then
+        g.setColor(0.10, 0.11, 0.14)
+      else
+        g.setColor(0.05, 0.08, 0.07)
+      end
+      g.rectangle("fill", tx * TILE, ty * TILE, TILE, TILE)
+
+      if is_road(tx, ty) and (tx % 6 == 0 or ty % 6 == 0) then
+        g.setColor(0.52, 0.52, 0.42, 0.55)
+        if tx % 6 == 0 then
+          g.rectangle("fill", tx * TILE + 15, ty * TILE + 6, 2, 11)
+        else
+          g.rectangle("fill", tx * TILE + 6, ty * TILE + 15, 11, 2)
+        end
+      end
+    end
+  end
+
+  for _, b in ipairs(buildings) do
+    if b.x + b.w >= cam_x - TILE and b.y + b.h >= cam_y - TILE
+        and b.x <= cam_x + W + TILE and b.y <= cam_y + H + TILE then
+      local color = palette[b.hue]
+      g.setColor(0.06, 0.07, 0.10, 0.6)
+      g.rectangle("fill", b.x + 3, b.y + 4, b.w, b.h)
+      g.setColor(color[1] * 0.30, color[2] * 0.30, color[3] * 0.30)
+      g.rectangle("fill", b.x, b.y, b.w, b.h)
+      g.setColor(color[1], color[2], color[3], 0.75)
+      g.rectangle("line", b.x, b.y, b.w, b.h)
+      g.setColor(0.95, 0.85, 0.5, 0.25)
+      g.rectangle("fill", b.x + 5, b.y + 5, b.w - 10, 3)
+    end
   end
 end
 
-local function draw_shop_door()
-  local x, y = SHOP_X, SHOP_Y
-  g.setColor(0.12, 0.18, 0.32)
-  g.rectangle("fill", x - 30, y - 36, 60, 62)
-  g.setColor(0.28, 0.5, 0.78)
-  g.rectangle("fill", x - 24, y - 30, 48, 20)
-  g.setColor(1, 0.85, 0.3)
-  g.rectangle("fill", x - 20, y - 26, 40, 4)
-  g.setColor(0.92, 0.96, 1)
-  g.rectangle("fill", x - 14, y - 2, 28, 26)
-  g.setColor(0.08, 0.12, 0.2)
-  g.rectangle("fill", x + 7, y + 8, 3, 3)
-
-  if state == "play" and near_shop() then
-    g.setFont(fonts.small)
-    g.setColor(1, 0.9, 0.4)
-    g.printf("E - shop", x - 40, y + 16, 80, "center")
-  end
-end
-
-local function draw_enemy(e)
-  local color = palette[e.hue]
-  g.setBlendMode("add")
-  g.setColor(color[1], color[2], color[3], 0.22)
-  g.circle("fill", e.x, e.y, e.r * 1.7)
-  g.setBlendMode("alpha")
-
-  g.setColor(color[1], color[2], color[3])
-  g.circle("fill", e.x, e.y, e.r)
-  g.setColor(1, 1, 1, 0.85)
-  g.circle("line", e.x, e.y, e.r * 0.55)
-
-  if e.kind == "boss" then
-    g.setColor(1, 0.9, 0.5)
-    g.polygon("line", e.x - e.r, e.y, e.x, e.y - e.r,
-      e.x + e.r, e.y, e.x, e.y + e.r)
-    local width = 220
-    local fill = width * math.max(0, e.hp / e.max_hp)
-    g.setColor(1, 0.25, 0.3)
-    g.rectangle("fill", e.x - width / 2, e.y - e.r - 16, width, 6)
-    g.setColor(0.4, 1, 0.5)
-    g.rectangle("fill", e.x - width / 2, e.y - e.r - 16, fill, 6)
+local function draw_pickups()
+  for _, pickup in ipairs(pickups) do
+    local color = pickup_colors[pickup.kind]
+    local alpha = math.min(1, pickup.life / 3)
+    local bob = math.sin(visual_t * 4 + pickup.phase) * 2
+    local x, y = pickup.x, pickup.y + bob
+    g.setColor(0, 0, 0, 0.3 * alpha)
+    g.circle("fill", x, y + 5, 9)
+    g.setColor(color[1], color[2], color[3], alpha)
+    g.rectangle("fill", x - 7, y - 7, 14, 14)
+    g.setColor(1, 1, 1, alpha)
+    g.rectangle("fill", x - 4, y - 4, 8, 2)
   end
 end
 
 local function draw_bullets()
   g.setBlendMode("add")
-  for _, b in ipairs(bullets.player) do
-    g.setColor(0.3, 0.8, 1.0, 0.35)
-    g.rectangle("fill", b.x - 5, b.y - 12, 10, 24)
-  end
-  for _, b in ipairs(bullets.enemy) do
-    local color = palette[b.hue]
-    g.setColor(color[1], color[2], color[3], 0.28)
-    g.circle("fill", b.x, b.y, b.r * 2.2)
+  for _, b in ipairs(bullets) do
+    g.setColor(1, 0.85, 0.45, 0.35)
+    g.circle("fill", b.x, b.y, b.r * 2.5)
   end
   g.setBlendMode("alpha")
-
-  g.setColor(0.7, 0.95, 1.0)
-  for _, b in ipairs(bullets.player) do
-    g.rectangle("fill", b.x - 2, b.y - 9, 4, 18)
-  end
-  for _, b in ipairs(bullets.enemy) do
-    local color = palette[b.hue]
-    g.setColor(color[1], color[2], color[3])
+  g.setColor(1, 0.95, 0.7)
+  for _, b in ipairs(bullets) do
     g.circle("fill", b.x, b.y, b.r)
-    g.setColor(1, 1, 1)
-    g.circle("fill", b.x, b.y, b.r * 0.5)
   end
 end
 
-local function draw_turrets()
-  for _, t in ipairs(turrets) do
-    local alpha = math.min(1, t.life / 2)
-    local dx, dy = math.cos(t.angle), math.sin(t.angle)
-    local px, py = -dy, dx
-    g.setColor(0, 0, 0, 0.3 * alpha)
-    g.rectangle("fill", t.x - 9, t.y + 7, 18, 3)
-    g.setColor(0.32, 0.78, 0.9, alpha)
-    g.rectangle("fill", t.x - 8, t.y - 4, 16, 12)
-    g.setColor(0.9, 0.96, 1, alpha)
-    g.rectangle("fill", t.x - 5, t.y - 8, 10, 6)
-    g.setColor(1, 0.72, 0.28, alpha)
-    g.polygon("fill",
-      t.x + dx * 5 + px * 3, t.y + dy * 5 + py * 3,
-      t.x + dx * 17 + px * 3, t.y + dy * 17 + py * 3,
-      t.x + dx * 17 - px * 3, t.y + dy * 17 - py * 3,
-      t.x + dx * 5 - px * 3, t.y + dy * 5 - py * 3)
+local function draw_zombie(z)
+  local color = palette[z.hue]
+  g.setColor(0, 0, 0, 0.3)
+  g.circle("fill", z.x, z.y + 5, z.r)
+  g.setColor(color[1] * 0.75, color[2] * 0.75, color[3] * 0.75)
+  g.rectangle("fill", z.x - z.r, z.y - z.r, z.r * 2, z.r * 2)
+  g.setColor(0.78, 0.88, 0.65)
+  g.circle("fill", z.x, z.y - 2, z.r * 0.55)
+  g.setColor(0.9, 0.15, 0.2)
+  g.circle("fill", z.x + math.cos(z.angle) * z.r * 0.6,
+    z.y + math.sin(z.angle) * z.r * 0.6, 2)
+  if z.kind == "brute" then
+    g.setColor(1, 0.75, 0.4)
+    g.rectangle("line", z.x - z.r - 2, z.y - z.r - 2,
+      z.r * 2 + 4, z.r * 2 + 4)
   end
 end
 
 local function draw_player()
-  if player.invuln > 0 and math.floor(player.t * 20) % 2 == 0 then return end
+  if player.invuln > 0 and math.floor(player.t * 18) % 2 == 0 then return end
   local x, y = player.x, player.y
-  local face = player.face or 1
+  local c, s = math.cos(player.angle), math.sin(player.angle)
+  local px, py = -s, c
   local swing = player.moving and math.sin(player.walk) * 3 or 0
-  local bob = player.moving and math.sin(player.walk * 2) * 1.5 or 0
-  local base = y - bob
 
   g.setColor(0, 0, 0, 0.35)
-  g.rectangle("fill", x - 9, y + 11, 18, 3)
+  g.circle("fill", x, y + 5, 13)
 
-  g.setColor(0.18, 0.45, 0.85)
-  g.rectangle("fill", x - 8, base + 4 + swing, 6, 9)
-  g.rectangle("fill", x + 2, base + 4 - swing, 6, 9)
+  g.setColor(0.13, 0.32, 0.55)
+  g.rectangle("fill", x - 8, y + 2 + swing, 5, 8)
+  g.rectangle("fill", x + 3, y + 2 - swing, 5, 8)
 
-  g.setColor(0.25, 0.65, 0.95)
-  g.rectangle("fill", x - 13, base - 7 - swing * 0.7, 5, 13)
-  g.rectangle("fill", x + 8, base - 7 + swing * 0.7, 5, 13)
+  g.setColor(0.32, 0.42, 0.60)
+  g.rectangle("fill", x - c * 10 - 6, y - s * 10 - 6, 12, 12)
 
-  g.setColor(0.2, 0.8, 1.0)
-  g.rectangle("fill", x - 9, base - 10, 18, 15)
-  g.setColor(0.1, 0.4, 0.7)
-  g.rectangle("fill", x - 9, base + 2, 18, 3)
+  g.setColor(0.20, 0.70, 0.95)
+  g.rectangle("fill", x - 9, y - 10, 18, 18)
+  g.setColor(0.10, 0.38, 0.62)
+  g.rectangle("fill", x - 9 + px * 7, y - 10 + py * 7, 18, 18)
 
   g.setColor(0.95, 0.98, 1)
-  g.rectangle("fill", x - 7, base - 22, 14, 12)
+  g.circle("fill", x, y - 2, 8)
   g.setColor(0.08, 0.12, 0.2)
-  g.rectangle("fill", x - 4 + face, base - 18, 2, 3)
-  g.rectangle("fill", x + 2 + face, base - 18, 2, 3)
-  g.setColor(1, 0.55, 0.25)
-  g.rectangle("fill", x - 8, base - 24, 16, 3)
+  g.rectangle("fill", x - 5 + c * 3, y - 5 + s * 3, 10, 5)
 
-  if player.focus then
-    g.setColor(1, 1, 1)
-    g.circle("fill", x, y, 3)
-    g.setColor(1, 0.3, 0.4)
-    g.circle("line", x, y, 7)
+  g.setColor(0.86, 0.90, 0.96)
+  g.polygon("fill",
+    x + c * 6 + px * 3, y + s * 6 + py * 3,
+    x + c * 22 + px * 2, y + s * 22 + py * 2,
+    x + c * 22 - px * 2, y + s * 22 - py * 2,
+    x + c * 6 - px * 3, y + s * 6 - py * 3)
+
+  if player.invuln > 0 then
+    g.setColor(1, 1, 1, 0.35)
+    g.circle("line", x, y, 16)
   end
 end
 
 local function draw_sparks()
-  for _, s in ipairs(sparks) do
-    local alpha = math.max(0, s.life / s.max_life)
-    g.setColor(s.red, s.green, s.blue, alpha)
-    g.rectangle("fill", s.x - 2, s.y - 2, 4, 4)
+  for _, spark in ipairs(sparks) do
+    local alpha = math.max(0, spark.life / spark.max_life)
+    g.setColor(spark.red, spark.green, spark.blue, alpha)
+    g.rectangle("fill", spark.x - 2, spark.y - 2, 4, 4)
   end
 end
 
 local function draw_hud()
   g.setFont(fonts.mid)
   g.setColor(1, 1, 1)
-  g.print(string.format("SCORE %07d", score), 16, 18)
+  g.print(string.format("SCORE %07d", score), 16, 16)
 
   g.setFont(fonts.small)
-  g.setColor(0.7, 0.8, 1)
-  g.print(string.format("BEST %07d", best), 16, 48)
-  g.print(string.format("ROUND %d", round), 700, 18)
-  g.setColor(1, 0.85, 0.3)
-  g.print("COINS " .. coins, 16, 76)
-  g.print("TURRETS " .. player.turret_stock .. "/" .. MAX_TURRETS, 700, 48)
-  g.setColor(0.7, 0.8, 1)
-  g.print("arrows move   Z shoot   shift focus   T turret", 16, 558)
-  g.print("E shop   P pause   R restart", 16, 578)
+  g.setColor(0.72, 0.82, 1)
+  g.print(string.format("BEST %07d", best), 16, 46)
+  g.print(string.format("WAVE %d", wave), 710, 16)
+  g.print(string.format("AMMO %d", player.ammo), 16, 70)
 
-  for i = 1, player.lives do
-    local x = 700 + i * 22
-    g.setColor(0.95, 0.98, 1)
-    g.rectangle("fill", x - 6, 562, 12, 10)
-    g.setColor(1, 0.55, 0.25)
-    g.rectangle("fill", x - 7, 560, 14, 2)
-    g.setColor(0.08, 0.12, 0.2)
-    g.rectangle("fill", x - 3, 565, 2, 2)
-    g.rectangle("fill", x + 1, 565, 2, 2)
-  end
+  g.setColor(0.16, 0.18, 0.24)
+  g.rectangle("fill", 16, 92, 180, 8)
+  g.setColor(1 - player.hp / 100, player.hp / 100, 0.35)
+  g.rectangle("fill", 16, 92, 180 * player.hp / 100, 8)
+  g.setColor(0.8, 0.9, 1)
+  g.print(string.format("HP %d", player.hp), 204, 90)
+
+  g.print("RAPID " .. player.rapid .. "/3   SPREAD " .. player.spread
+    .. "/2   DMG " .. player.damage .. "/3", 16, 110)
+  g.print("arrows move   Z fire   shift steady   P pause   R restart", 16, 570)
 
   if banner > 0 then
     g.setFont(fonts.big)
-    g.setColor(1, 1, 1, math.min(1, banner))
-    local label = round % 5 == 0 and "BOSS ROUND " .. round or "ROUND " .. round
-    g.printf(label, 0, 230, W, "center")
-  end
-end
-
-local function draw_shop()
-  g.setColor(0, 0, 0, 0.82)
-  g.rectangle("fill", 0, 0, W, H)
-
-  g.setFont(fonts.big)
-  g.setColor(1, 0.9, 0.55)
-  g.printf("BLOCK SHOP", 0, 80, W, "center")
-  g.setFont(fonts.small)
-  g.setColor(0.8, 0.9, 1)
-  g.printf("coins " .. coins .. "   press 1-4 to buy, E or Esc to leave",
-    0, 132, W, "center")
-
-  for i = 1, #shop_items do
-    local item = shop_items[i]
-    local y = 180 + (i - 1) * 72
-    local level = item_level(i)
-    local progress = i == 4 and ("stock " .. level)
-      or ("level " .. level .. "/" .. item.max)
-
-    g.setColor(0.1, 0.16, 0.28)
-    g.rectangle("fill", 150, y, 500, 60)
-    g.setColor(0.25, 0.55, 0.85)
-    g.rectangle("fill", 150, y, 6, 60)
-
-    g.setFont(fonts.mid)
-    g.setColor(1, 1, 1)
-    g.print(i .. "  " .. item.name, 170, y + 6)
-    g.setFont(fonts.small)
-    g.setColor(0.75, 0.85, 1)
-    g.print(item.desc .. "   " .. progress, 170, y + 34)
-    g.setColor(1, 0.85, 0.3)
-    g.printf(item_price(i) .. " coins", 500, y + 18, 130, "right")
+    g.setColor(1, 0.85, 0.45, math.min(1, banner))
+    g.printf("WAVE " .. wave, 0, 220, W, "center")
   end
 end
 
 local function draw_overlay(title, hint)
-  g.setColor(0, 0, 0, 0.55)
+  g.setColor(0, 0, 0, 0.6)
   g.rectangle("fill", 0, 0, W, H)
   g.setFont(fonts.big)
   g.setColor(1, 0.9, 0.9)
@@ -883,44 +763,27 @@ local function draw_overlay(title, hint)
 end
 
 function love.draw()
-  draw_stars()
-  draw_shop_door()
   g.push()
-  g.translate(math.sin(visual_t * 91.7) * shake * 7,
-    math.cos(visual_t * 73.3) * shake * 7)
-  draw_turrets()
-  for _, e in ipairs(enemies) do draw_enemy(e) end
+  g.translate(-cam_x + math.sin(visual_t * 91) * shake * 6,
+    -cam_y + math.cos(visual_t * 73) * shake * 6)
+  draw_world()
+  draw_pickups()
   draw_bullets()
+  for _, z in ipairs(zombies) do draw_zombie(z) end
   if state == "play" then draw_player() end
   draw_sparks()
   g.pop()
-  draw_hud()
 
-  if state == "shop" then
-    draw_shop()
-  elseif state == "gameover" then
-    draw_overlay("GAME OVER", string.format("score %d   -   press R to restart", score))
+  draw_hud()
+  if state == "gameover" then
+    draw_overlay("LAST BLOCK LOST", "score " .. score .. "   -   press R to restart")
   elseif paused then
     draw_overlay("PAUSED", "press P to resume")
   end
 end
 
 function love.keypressed(key)
-  if state == "shop" then
-    if key == "e" or key == "escape" then state = "play"
-    elseif key == "1" then buy_item(1)
-    elseif key == "2" then buy_item(2)
-    elseif key == "3" then buy_item(3)
-    elseif key == "4" then buy_item(4) end
-    return
-  end
-
   if key == "escape" then love.event.quit() end
   if key == "p" and state == "play" then paused = not paused end
   if key == "r" and state == "gameover" then restart() end
-  if key == "e" and state == "play" and near_shop() then
-    paused = false
-    state = "shop"
-  end
-  if key == "t" and state == "play" then place_turret() end
 end

@@ -52,8 +52,8 @@ if (-not $examplesBuilt) {
   }
 }
 
-# Endless bullet-hell self-check. Covers deterministic rounds, high-round
-# bounds, and restart memory stability in the compiled example.
+# Last Block self-check. Covers the seeded town, zombie waves, pickups,
+# collision bounds, and restart memory stability in the compiled example.
 if ($examplesBuilt) {
   $bulletExe = Join-Path $exampleBin "bullethell.exe"
   if (-not (Test-Path $bulletExe)) { $bulletExe = Join-Path $exampleBin "bullethell" }
@@ -68,10 +68,10 @@ if ($examplesBuilt) {
     finally { Pop-Location }
     Remove-Item Env:BULLETHELL_SELFTEST, Env:LOVE_FRAMES -ErrorAction SilentlyContinue
     if ($code -eq 0 -and ($output -match 'SELFTEST OK')) {
-      Write-Host "ok    bullethell selftest"
+      Write-Host "ok    last block selftest"
       $pass++
     } else {
-      Write-Host "FAIL  bullethell selftest (exit $code)"
+      Write-Host "FAIL  last block selftest (exit $code)"
       $output | ForEach-Object { Write-Host $_ }
       $fail++
     }

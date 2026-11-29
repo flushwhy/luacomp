@@ -1,26 +1,28 @@
-# Infinite Barrage
+# Last Block
 
-An endless bullet-hell example built only from LÖVE primitives. Every round is
-generated from its number, so there are no assets, no fixed level count, and no
-external files to load. Every fifth round is a boss; other rounds mix aiming
-drones, spinning ring shooters, and weaving spread shooters. Difficulty rises
-for 40 rounds and then holds, keeping late rounds playable instead of
-impossible. The player is a small block-built runner with a walk cycle; movement
-stays free and smooth rather than snapping to a grid. Kills pay coins, and the
-shop on the left sells weapon upgrades and turret stocks. Turrets are dropped
-near the player and auto-fire at nearby enemies.
+Last Block is a top-down survival game built only from LÖVE primitives. The
+town streets and buildings are generated from a seed, so the map is repeatable
+and needs no assets. Zombies arrive in endless waves from the roads; kill them
+to survive longer and raise the score.
+
+The blocky spacewalker from the old example is now a ground-level survivor with
+a top-down view. Movement stays smooth rather than snapping to a grid, and
+buildings block both the player and the zombies. Ammo, health, rapid fire,
+spread shot, and damage pickups replace the old coin shop and sentries. Zombies
+drop supplies too.
 
 Controls:
 
 - Arrows or WASD: move
-- Z or Space: fire
-- Shift: focus for precise movement and a tight shot
-- T: drop a turret where you stand
-- E: enter the shop when standing by its door on the left
-- 1-4: buy the highlighted shop item
+- Z or Space: fire in the movement direction
+- Mouse: aim with the cursor and hold left click to fire
+- Shift: steady movement
 - P: pause
-- R: restart after a game over
-- Escape: quit or leave the shop
+- R: restart after the last block falls
+- Escape: quit
+
+Set `BULLETHELL_SEED` to a number to try a different town layout. The self-check
+uses its own fixed seed.
 
 Build it with the other examples:
 
@@ -28,11 +30,11 @@ Build it with the other examples:
     sh examples/build.sh      # Linux and macOS
 
 Binary: `examples/bin/bullethell.exe` on Windows, `examples/bin/bullethell`
-elsewhere.
+elsewhere. The folder and binary keep the old name, but the game is Last Block.
 
 Headless self-check:
 
     BULLETHELL_SELFTEST=1 LOVE_FRAMES=1 examples/bin/bullethell
 
-It prints `SELFTEST OK` when deterministic spawning, high-round bounds, and
-restart memory checks pass.
+It prints `SELFTEST OK` when the seeded town, wave spawns, pickups, collision
+bounds, and restart memory checks pass.

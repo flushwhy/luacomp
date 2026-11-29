@@ -74,8 +74,8 @@ if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
     done
   fi
 
-  # Endless bullet-hell self-check. Covers deterministic rounds, high-round
-  # bounds, and restart memory stability in the compiled example.
+  # Last Block self-check. Covers the seeded town, zombie waves, pickups,
+  # collision bounds, and restart memory stability in the compiled example.
   if [ "$examples_ok" -eq 1 ]; then
     bullet="$example_bin/bullethell"
     [ -f "$bullet.exe" ] && bullet="$bullet.exe"
@@ -86,10 +86,10 @@ if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
       (cd "$example_bin" && BULLETHELL_SELFTEST=1 LOVE_FRAMES=1 "$bullet" > "$tmp/bullethell.txt" 2>&1)
       code=$?
       if [ "$code" -eq 0 ] && grep -q 'SELFTEST OK' "$tmp/bullethell.txt"; then
-        echo "ok    bullethell selftest"
+        echo "ok    last block selftest"
         pass=$((pass+1))
       else
-        echo "FAIL  bullethell selftest (exit $code)"
+        echo "FAIL  last block selftest (exit $code)"
         cat "$tmp/bullethell.txt"
         fail=$((fail+1))
       fi
