@@ -74,23 +74,23 @@ if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
     done
   fi
 
-  # Endless bullet-hell self-check. Covers deterministic rounds, high-round
-  # bounds, and restart memory stability in the compiled example.
+  # Starforge self-check. Covers deterministic waves, forge crafting, sentry
+  # firing, high-wave bounds, and restart memory stability in the compiled example.
   if [ "$examples_ok" -eq 1 ]; then
-    bullet="$example_bin/bullethell"
-    [ -f "$bullet.exe" ] && bullet="$bullet.exe"
-    if [ ! -f "$bullet" ]; then
-      echo "FAIL  bullethell example missing"
+    starforge="$example_bin/starforge"
+    [ -f "$starforge.exe" ] && starforge="$starforge.exe"
+    if [ ! -f "$starforge" ]; then
+      echo "FAIL  starforge example missing"
       fail=$((fail+1))
     else
-      (cd "$example_bin" && BULLETHELL_SELFTEST=1 LOVE_FRAMES=1 "$bullet" > "$tmp/bullethell.txt" 2>&1)
+      (cd "$example_bin" && STARFORGE_SELFTEST=1 LOVE_FRAMES=1 "$starforge" > "$tmp/starforge.txt" 2>&1)
       code=$?
-      if [ "$code" -eq 0 ] && grep -q 'SELFTEST OK' "$tmp/bullethell.txt"; then
-        echo "ok    bullethell selftest"
+      if [ "$code" -eq 0 ] && grep -q 'SELFTEST OK' "$tmp/starforge.txt"; then
+        echo "ok    starforge selftest"
         pass=$((pass+1))
       else
-        echo "FAIL  bullethell selftest (exit $code)"
-        cat "$tmp/bullethell.txt"
+        echo "FAIL  starforge selftest (exit $code)"
+        cat "$tmp/starforge.txt"
         fail=$((fail+1))
       fi
     fi

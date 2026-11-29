@@ -52,26 +52,26 @@ if (-not $examplesBuilt) {
   }
 }
 
-# Endless bullet-hell self-check. Covers deterministic rounds, high-round
-# bounds, and restart memory stability in the compiled example.
+# Starforge self-check. Covers deterministic waves, forge crafting, sentry
+# firing, high-wave bounds, and restart memory stability in the compiled example.
 if ($examplesBuilt) {
-  $bulletExe = Join-Path $exampleBin "bullethell.exe"
-  if (-not (Test-Path $bulletExe)) { $bulletExe = Join-Path $exampleBin "bullethell" }
-  if (-not (Test-Path $bulletExe)) {
-    Write-Host "FAIL  bullethell example missing"
+  $starforgeExe = Join-Path $exampleBin "starforge.exe"
+  if (-not (Test-Path $starforgeExe)) { $starforgeExe = Join-Path $exampleBin "starforge" }
+  if (-not (Test-Path $starforgeExe)) {
+    Write-Host "FAIL  starforge example missing"
     $fail++
   } else {
-    $env:BULLETHELL_SELFTEST = "1"
+    $env:STARFORGE_SELFTEST = "1"
     $env:LOVE_FRAMES = "1"
     Push-Location $exampleBin
-    try { $output = @(& $bulletExe 2>&1); $code = $LASTEXITCODE }
+    try { $output = @(& $starforgeExe 2>&1); $code = $LASTEXITCODE }
     finally { Pop-Location }
-    Remove-Item Env:BULLETHELL_SELFTEST, Env:LOVE_FRAMES -ErrorAction SilentlyContinue
+    Remove-Item Env:STARFORGE_SELFTEST, Env:LOVE_FRAMES -ErrorAction SilentlyContinue
     if ($code -eq 0 -and ($output -match 'SELFTEST OK')) {
-      Write-Host "ok    bullethell selftest"
+      Write-Host "ok    starforge selftest"
       $pass++
     } else {
-      Write-Host "FAIL  bullethell selftest (exit $code)"
+      Write-Host "FAIL  starforge selftest (exit $code)"
       $output | ForEach-Object { Write-Host $_ }
       $fail++
     }

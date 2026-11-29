@@ -1,39 +1,41 @@
--- Infinite Barrage: an endless bullet hell built only from LÖVE primitives.
--- Every round is generated from its number, so the game never needs assets.
+-- Starforge: an endless space-wave game built only from LÖVE primitives.
+-- A blocky spacewalker feeds a forge with scrap drops, then crafts weapons and
+-- sentries there. Every wave comes from its number, so the game needs no assets.
 
 local W, H = 800, 600
 local TAU = math.pi * 2
 local g = love.graphics
 local atan2 = math.atan2 or math.atan
 
-local palette = {
-  { 1.0, 0.35, 0.40 },
-  { 1.0, 0.80, 0.30 },
-  { 0.45, 1.0, 0.55 },
-  { 0.55, 0.65, 1.0 },
-  { 1.0, 0.45, 1.0 },
-}
+local FORGE_X, FORGE_Y = 58, 512
+local FORGE_RANGE2 = 55 * 55
+local FORGE_CAP = 300
+local SENTRY_RANGE2 = 270 * 270
+local MAX_SENTRIES = 4
 
-local SHOP_X, SHOP_Y = 58, 512
-local SHOP_RANGE2 = 55 * 55
-local TURRET_RANGE2 = 270 * 270
-local MAX_TURRETS = 4
+local palette = {
+  { 1.0, 0.38, 0.32 },
+  { 1.0, 0.78, 0.30 },
+  { 0.45, 1.0, 0.62 },
+  { 0.52, 0.66, 1.0 },
+  { 1.0, 0.46, 0.95 },
+}
 
 local player = {}
 local bullets = { player = {}, enemy = {} }
-local enemies, sparks, queue, stars, turrets = {}, {}, {}, {}, {}
+local enemies, sparks, queue, stars, sentries = {}, {}, {}, {}, {}
 local fonts = {}
 local seed = 7654321
 local visual_t = 0
-local round, score, best, coins = 1, 0, 0, 0
+local wave, score, best, forge = 1, 0, 0, 0
 local phase, phase_clock, banner, shake = "spawn", 0, 0, 0
 local paused, state = false, "play"
 
-local shop_items = {
-  { name = "Rapid Coil", desc = "shoot faster", price = 25, max = 3 },
-  { name = "Side Guns", desc = "wider spread", price = 35, max = 2 },
-  { name = "Heavy Core", desc = "+1 damage", price = 55, max = 3 },
-  { name = "Turret", desc = "press T to place", price = 40, max = 9 },
+local recipes = {
+  { name = "Plasma Coil", desc = "fire faster", base = 30, step = 20, max = 3 },
+  { name = "Split Nozzle", desc = "wider spread", base = 45, step = 25, max = 2 },
+  { name = "Core Plate", desc = "+1 damage", base = 70, step = 30, max = 3 },
+  { name = "Sentry Core", desc = "craft a sentry", base = 50, step = 15, max = 9 },
 }
 
 local function clamp(value, low, high)
@@ -47,11 +49,11 @@ local function dist2(ax, ay, bx, by)
   return dx * dx + dy * dy
 end
 
-local function near_shop()
-  return dist2(player.x, player.y, SHOP_X, SHOP_Y) < SHOP_RANGE2
+local function near_forge()
+  return dist2(player.x, player.y, FORGE_X, FORGE_Y) < FORGE_RANGE2
 end
 
--- Small deterministic generator. Keeps patterns repeatable without math.random.
+-- Visual randomness only. Wave layouts use their own number-derived stream.
 local function rand()
   seed = (seed * 16807) % 2147483647
   if seed == 0 then seed = 1 end
@@ -73,39 +75,38 @@ local function add_sparks(x, y, red, green, blue, count)
   end
 end
 
-local function item_level(index)
-  if index == 1 then return player.fire_level end
-  if index == 2 then return player.side_level end
+local function recipe_level(index)
+  if index == 1 then return player.coil end
+  if index == 2 then return player.split end
   if index == 3 then return player.damage - 1 end
-  return player.turret_stock
+  return player.sentry_stock
 end
 
-local function item_price(index)
-  local step = index == 4 and 10 or 15
-  return shop_items[index].price + item_level(index) * step
+local function craft_cost(index)
+  local recipe = recipes[index]
+  return recipe.base + recipe_level(index) * recipe.step
 end
 
-local function buy_item(index)
-  local item = shop_items[index]
-  if not item then return false end
-  local level = item_level(index)
-  if level >= item.max then return false end
-  local price = item_price(index)
-  if coins < price then return false end
+local function craft_item(index)
+  local recipe = recipes[index]
+  if not recipe then return false end
+  if recipe_level(index) >= recipe.max then return false end
+  local cost = craft_cost(index)
+  if forge < cost then return false end
 
-  coins = coins - price
-  if index == 1 then player.fire_level = player.fire_level + 1
-  elseif index == 2 then player.side_level = player.side_level + 1
+  forge = forge - cost
+  if index == 1 then player.coil = player.coil + 1
+  elseif index == 2 then player.split = player.split + 1
   elseif index == 3 then player.damage = player.damage + 1
-  else player.turret_stock = player.turret_stock + 1 end
-  add_sparks(SHOP_X, SHOP_Y, 1, 0.85, 0.25, 12)
+  else player.sentry_stock = player.sentry_stock + 1 end
+  add_sparks(FORGE_X, FORGE_Y, 1, 0.72, 0.22, 14)
   return true
 end
 
-local function place_turret()
-  if player.turret_stock <= 0 or #turrets >= MAX_TURRETS then return false end
-  player.turret_stock = player.turret_stock - 1
-  turrets[#turrets + 1] = {
+local function place_sentry()
+  if player.sentry_stock <= 0 or #sentries >= MAX_SENTRIES then return false end
+  player.sentry_stock = player.sentry_stock - 1
+  sentries[#sentries + 1] = {
     x = player.x, y = player.y + 12,
     angle = -math.pi / 2, cooldown = 0, life = 14,
   }
@@ -113,17 +114,17 @@ local function place_turret()
   return true
 end
 
+local function add_player_bullet(x, y, vx, vy, damage)
+  bullets.player[#bullets.player + 1] = {
+    x = x, y = y, vx = vx, vy = vy, r = 4, dmg = damage or 1,
+  }
+end
+
 local function add_enemy_bullet(x, y, angle, speed, radius, hue, spin)
   bullets.enemy[#bullets.enemy + 1] = {
     x = x, y = y,
     angle = angle, speed = speed,
     r = radius, hue = hue, spin = spin or 0,
-  }
-end
-
-local function add_player_bullet(x, y, vx, vy, damage)
-  bullets.player[#bullets.player + 1] = {
-    x = x, y = y, vx = vx, vy = vy, r = 4, dmg = damage or 1,
   }
 end
 
@@ -142,7 +143,7 @@ local function ring(e, count, speed, offset, hue, spin)
   end
 end
 
-local function plan_round(number)
+local function plan_wave(number)
   queue = {}
   phase = "spawn"
   phase_clock = 0
@@ -150,14 +151,14 @@ local function plan_round(number)
 
   if number % 5 == 0 then
     queue[1] = {
-      t = 0.7, kind = "boss", x = W / 2,
+      t = 0.7, kind = "core", x = W / 2,
       hp = 24 + number * 5, score = 1200 + number * 180,
     }
     return
   end
 
-  -- Rounds come only from their number. Visual randomness uses the global
-  -- seed, so drawing or particles can never shift an upcoming formation.
+  -- A local stream keyed by wave number keeps formations reproducible even
+  -- when drawing or particle effects advance the global visual seed.
   local rng_seed = (number * 7919 + 104729) % 2147483647
   if rng_seed == 0 then rng_seed = 1 end
   local function next_value()
@@ -170,8 +171,8 @@ local function plan_round(number)
   local count = 4 + math.min(number, 14)
   for i = 1, count do
     local roll = next_value()
-    local kind = "drone"
-    if roll > 0.70 then kind = "spinner" end
+    local kind = "scrap"
+    if roll > 0.70 then kind = "ringer" end
     if roll > 0.88 then kind = "weaver" end
     queue[#queue + 1] = {
       t = 0.3 + i * step,
@@ -184,20 +185,20 @@ local function plan_round(number)
 end
 
 local function spawn_enemy(item)
-  local phase = 0
-  if item.kind == "boss" then phase = 0.5
-  elseif item.kind == "spinner" then phase = 1.7
-  elseif item.kind == "weaver" then phase = 2.9 end
+  local offset = 0
+  if item.kind == "core" then offset = 0.5
+  elseif item.kind == "ringer" then offset = 1.7
+  elseif item.kind == "weaver" then offset = 2.9 end
   local e = {
     kind = item.kind, x = item.x, y = -30,
     hp = item.hp, max_hp = item.hp,
     score = item.score,
-    t = 0, next = 0.6, phase_angle = (item.x * 0.017 + phase) % TAU,
+    t = 0, next = 0.6, phase_angle = (item.x * 0.017 + offset) % TAU,
     r = 14, hue = 1,
   }
-  if e.kind == "boss" then
+  if e.kind == "core" then
     e.y, e.r, e.hue = 90, 36, 5
-  elseif e.kind == "spinner" then
+  elseif e.kind == "ringer" then
     e.r, e.hue = 18, 4
   elseif e.kind == "weaver" then
     e.r, e.hue = 16, 3
@@ -207,9 +208,9 @@ end
 
 local function update_enemy(e, dt)
   e.t = e.t + dt
-  local speed_step = math.min(round, 40) * 2
+  local speed_step = math.min(wave, 40) * 2
 
-  if e.kind == "boss" then
+  if e.kind == "core" then
     e.x = W / 2 + math.sin(e.t * 0.7) * 210
     e.y = 105 + math.sin(e.t * 1.4) * 22
     if e.t >= e.next then
@@ -221,15 +222,15 @@ local function update_enemy(e, dt)
       else
         ring(e, 12, 190 + speed_step, -e.t * 1.8, 2, -0.4)
       end
-      e.next = e.t + math.max(0.35, 0.9 - round * 0.012)
+      e.next = e.t + math.max(0.35, 0.9 - wave * 0.012)
     end
 
-  elseif e.kind == "spinner" then
+  elseif e.kind == "ringer" then
     e.y = math.min(140, e.y + 45 * dt)
     e.x = e.x + math.sin(e.t * 1.6 + e.phase_angle) * 35 * dt
     if e.t >= e.next then
       ring(e, 10, 130 + speed_step, e.t * 0.9 + e.phase_angle, 4, 0.18)
-      e.next = e.t + math.max(0.7, 1.6 - round * 0.02)
+      e.next = e.t + math.max(0.7, 1.6 - wave * 0.02)
     end
 
   elseif e.kind == "weaver" then
@@ -237,19 +238,19 @@ local function update_enemy(e, dt)
     e.x = W / 2 + math.sin(e.t * 1.9 + e.phase_angle) * 260
     if e.t >= e.next then
       aimed(e, 180 + speed_step, 0.22, 3, 3)
-      e.next = e.t + math.max(0.6, 1.35 - round * 0.018)
+      e.next = e.t + math.max(0.6, 1.35 - wave * 0.018)
     end
 
   else
-    e.y = e.y + (95 + math.min(round, 20) * 4) * dt
+    e.y = e.y + (95 + math.min(wave, 20) * 4) * dt
     e.x = e.x + math.sin(e.t * 2.2 + e.phase_angle) * 55 * dt
     if e.t >= e.next then
       aimed(e, 165 + speed_step, 0, 1, 1)
-      e.next = e.t + math.max(0.5, 1.25 - round * 0.015)
+      e.next = e.t + math.max(0.5, 1.25 - wave * 0.015)
     end
   end
 
-  if e.kind ~= "boss" and e.y > H + 40 then e.hp = 0 end
+  if e.kind ~= "core" and e.y > H + 40 then e.hp = 0 end
 end
 
 local function update_enemies(dt)
@@ -295,7 +296,7 @@ local function update_player(dt)
   player.y = clamp(player.y + dy * speed * dt, 24, H - 24)
 
   if keyboard.isDown("z", "space") and player.cooldown <= 0 then
-    player.cooldown = math.max(0.025, 0.07 - player.fire_level * 0.012)
+    player.cooldown = math.max(0.025, 0.07 - player.coil * 0.012)
     local damage = player.damage
     local gap = player.focus and 5 or 12
     add_player_bullet(player.x - gap, player.y - 12, 0, -760, damage)
@@ -304,11 +305,11 @@ local function update_player(dt)
       add_player_bullet(player.x - 21, player.y, -120, -700, damage)
       add_player_bullet(player.x + 21, player.y, 120, -700, damage)
     end
-    if player.side_level >= 1 then
+    if player.split >= 1 then
       add_player_bullet(player.x - 30, player.y + 4, -180, -560, damage)
       add_player_bullet(player.x + 30, player.y + 4, 180, -560, damage)
     end
-    if player.side_level >= 2 then
+    if player.split >= 2 then
       add_player_bullet(player.x - 38, player.y + 10, -260, -430, damage)
       add_player_bullet(player.x + 38, player.y + 10, 260, -430, damage)
     end
@@ -346,17 +347,17 @@ local function update_bullets(dt)
   end
 end
 
-local function update_turrets(dt)
+local function update_sentries(dt)
   local i = 1
-  while i <= #turrets do
-    local t = turrets[i]
+  while i <= #sentries do
+    local t = sentries[i]
     t.life = t.life - dt
     t.cooldown = t.cooldown - dt
     if t.life <= 0 then
-      turrets[i] = turrets[#turrets]
-      turrets[#turrets] = nil
+      sentries[i] = sentries[#sentries]
+      sentries[#sentries] = nil
     else
-      local target, closest = nil, TURRET_RANGE2
+      local target, closest = nil, SENTRY_RANGE2
       for _, e in ipairs(enemies) do
         local d2 = dist2(t.x, t.y, e.x, e.y)
         if d2 < closest then
@@ -396,12 +397,13 @@ local function hit_enemies()
         hit = true
         if e.hp <= 0 then
           score = score + e.score
-          coins = coins + (e.kind == "boss" and 80 or 6 + math.min(round, 20))
-          if e.kind == "boss" then
-            add_sparks(e.x, e.y, 1.0, 0.6, 0.3, 60)
+          local scrap = e.kind == "core" and 90 or 7 + math.min(wave, 20)
+          forge = math.min(FORGE_CAP, forge + scrap)
+          if e.kind == "core" then
+            add_sparks(e.x, e.y, 1.0, 0.62, 0.24, 60)
             shake = 1.2
           else
-            add_sparks(e.x, e.y, 1.0, 0.7, 0.3, 14)
+            add_sparks(e.x, e.y, 1.0, 0.72, 0.28, 14)
             shake = math.max(shake, 0.25)
           end
           enemies[j] = enemies[#enemies]
@@ -494,8 +496,8 @@ local function director(dt)
   else
     phase_clock = phase_clock - dt
     if phase_clock <= 0 then
-      round = round + 1
-      plan_round(round)
+      wave = wave + 1
+      plan_wave(wave)
     end
   end
 end
@@ -506,11 +508,11 @@ local function restart()
   player.lives, player.invuln, player.cooldown = 3, 0, 0
   player.focus, player.t = false, 0
   player.face, player.walk, player.moving = 1, 0, false
-  player.fire_level, player.side_level, player.damage = 0, 0, 1
-  player.turret_stock = 0
+  player.coil, player.split, player.damage = 0, 0, 1
+  player.sentry_stock = 0
   bullets.player, bullets.enemy = {}, {}
-  enemies, sparks, turrets = {}, {}, {}
-  round, score, coins = 1, 0, 0
+  enemies, sparks, sentries = {}, {}, {}
+  wave, score, forge = 1, 0, 0
   phase, phase_clock, banner, shake = "spawn", 0, 0, 0
   paused, state = false, "play"
 
@@ -523,11 +525,11 @@ local function restart()
       alpha = 0.2 + rand() * 0.5,
     }
   end
-  plan_round(round)
+  plan_wave(wave)
 end
 
--- Headless checks for the endless director. Run with BULLETHELL_SELFTEST=1 to
--- verify deterministic spawning, high-round bounds, and stable restarts.
+-- Headless checks. Run with STARFORGE_SELFTEST=1 to verify wave layouts, forge
+-- rewards, crafting, sentry firing, high-wave bounds, and restart memory.
 local function run_selftest()
   local ok = true
   local function expect(condition, label)
@@ -544,70 +546,72 @@ local function run_selftest()
   seed = 7654321
   for i = 1, 24 do
     if first[i] ~= rand() then
-      expect(false, "deterministic generator")
+      expect(false, "deterministic visual stream")
       break
     end
   end
 
-  plan_round(1)
-  expect(#queue >= 4, "round 1 schedules enemies")
-  plan_round(5)
-  expect(queue[1] ~= nil and queue[1].kind == "boss", "round 5 schedules a boss")
-  plan_round(17)
+  plan_wave(1)
+  expect(#queue >= 4, "wave 1 schedules scrap")
+  plan_wave(5)
+  expect(queue[1] ~= nil and queue[1].kind == "core", "wave 5 schedules a core")
+  plan_wave(17)
   local first_x, last_kind = queue[1].x, queue[#queue].kind
   for _ = 1, 25 do rand() end
-  plan_round(17)
+  plan_wave(17)
   expect(queue[1].x == first_x and queue[#queue].kind == last_kind,
-    "rounds come from their number")
-  plan_round(100001)
-  expect(#queue == 18, "queue size is capped at high rounds")
-  expect(queue[1].t >= 0.5, "spawn spacing is capped at high rounds")
+    "waves come from their number")
+  plan_wave(100001)
+  expect(#queue == 18, "queue size is capped at high waves")
+  expect(queue[1].t >= 0.5, "spawn spacing is capped at high waves")
 
-  round = 100001
+  wave = 100001
   bullets.enemy, enemies, sparks = {}, {}, {}
-  plan_round(round)
+  plan_wave(wave)
   phase_clock = 0
   while #queue > 0 do
     phase_clock = phase_clock + 0.1
     director(0.1)
   end
-  expect(#enemies == 18, "high round enemies spawn")
+  expect(#enemies == 18, "high wave scrap spawns")
   for _ = 1, 900 do
     update_enemies(1 / 60)
+    update_sentries(1 / 60)
     update_bullets(1 / 60)
   end
-  expect(#bullets.enemy > 0, "high round emits bullets")
-  expect(#bullets.enemy < 600, "bullet list stays bounded")
+  expect(#bullets.enemy > 0, "high wave emits shots")
+  expect(#bullets.enemy < 600, "shot list stays bounded")
 
   restart()
-  coins = 0
-  enemies = { { x = 200, y = 100, hp = 1, score = 50, r = 14, kind = "drone" } }
+  forge = 0
+  enemies = { { x = 200, y = 100, hp = 1, score = 50, r = 14, kind = "scrap" } }
   bullets.player = { { x = 200, y = 100, vx = 0, vy = 0, r = 4, dmg = 1 } }
   hit_enemies()
-  expect(coins > 0 and #enemies == 0, "kills award coins")
+  expect(forge > 0 and #enemies == 0, "scrap feeds the forge")
 
-  coins = 500
-  expect(buy_item(1) and player.fire_level == 1, "rapid coil purchase")
-  expect(buy_item(3) and player.damage == 2, "heavy core purchase")
-  expect(buy_item(4) and player.turret_stock == 1, "turret purchase")
-  coins = 0
-  expect(not buy_item(2), "shop rejects an empty purse")
+  forge = 500
+  expect(craft_item(1) and player.coil == 1, "plasma coil craft")
+  expect(craft_item(3) and player.damage == 2, "core plate craft")
+  expect(craft_item(4) and player.sentry_stock == 1, "sentry craft")
+  forge = 0
+  expect(not craft_item(2), "forge rejects an empty meter")
 
   bullets.player = {}
   enemies = { { x = player.x + 80, y = player.y + 12, hp = 20, score = 10,
-    r = 14, kind = "drone" } }
-  expect(place_turret() and #turrets == 1, "turret placement")
-  update_turrets(1 / 60)
-  expect(#bullets.player > 0, "turret auto-fires")
+    r = 14, kind = "scrap" } }
+  expect(place_sentry() and #sentries == 1, "sentry placement")
+  update_sentries(1 / 60)
+  expect(#bullets.player > 0, "sentry auto-fires")
 
   restart()
   collectgarbage()
   local baseline = collectgarbage("count")
   for i = 1, 120 do
-    plan_round(i)
+    plan_wave(i)
     while #queue > 0 do spawn_enemy(table.remove(queue, 1)) end
     for _ = 1, 45 do
       update_enemies(1 / 60)
+      update_sentries(1 / 60)
       update_bullets(1 / 60)
     end
     restart()
@@ -620,7 +624,7 @@ local function run_selftest()
 end
 
 function love.load()
-  if os.getenv("BULLETHELL_SELFTEST") == "1" then
+  if os.getenv("STARFORGE_SELFTEST") == "1" then
     local ok = run_selftest()
     print(ok and "SELFTEST OK" or "SELFTEST FAIL")
     love.event.quit()
@@ -648,7 +652,7 @@ function love.update(dt)
   update_player(dt)
   director(dt)
   update_enemies(dt)
-  update_turrets(dt)
+  update_sentries(dt)
   update_bullets(dt)
   hit_enemies()
   hit_player()
@@ -662,23 +666,25 @@ local function draw_stars()
   end
 end
 
-local function draw_shop_door()
-  local x, y = SHOP_X, SHOP_Y
-  g.setColor(0.12, 0.18, 0.32)
+local function draw_forge_station()
+  local x, y = FORGE_X, FORGE_Y
+  g.setColor(0.1, 0.15, 0.26)
   g.rectangle("fill", x - 30, y - 36, 60, 62)
-  g.setColor(0.28, 0.5, 0.78)
+  g.setColor(0.3, 0.46, 0.72)
   g.rectangle("fill", x - 24, y - 30, 48, 20)
-  g.setColor(1, 0.85, 0.3)
+  g.setColor(1, 0.42, 0.12)
+  g.rectangle("fill", x - 18, y - 24, 36, 8)
+  g.setColor(1, 0.86, 0.35)
   g.rectangle("fill", x - 20, y - 26, 40, 4)
-  g.setColor(0.92, 0.96, 1)
+  g.setColor(0.9, 0.95, 1)
   g.rectangle("fill", x - 14, y - 2, 28, 26)
   g.setColor(0.08, 0.12, 0.2)
   g.rectangle("fill", x + 7, y + 8, 3, 3)
 
-  if state == "play" and near_shop() then
+  if state == "play" and near_forge() then
     g.setFont(fonts.small)
     g.setColor(1, 0.9, 0.4)
-    g.printf("E - shop", x - 40, y + 16, 80, "center")
+    g.printf("E - forge", x - 40, y + 16, 80, "center")
   end
 end
 
@@ -694,7 +700,7 @@ local function draw_enemy(e)
   g.setColor(1, 1, 1, 0.85)
   g.circle("line", e.x, e.y, e.r * 0.55)
 
-  if e.kind == "boss" then
+  if e.kind == "core" then
     g.setColor(1, 0.9, 0.5)
     g.polygon("line", e.x - e.r, e.y, e.x, e.y - e.r,
       e.x + e.r, e.y, e.x, e.y + e.r)
@@ -710,7 +716,7 @@ end
 local function draw_bullets()
   g.setBlendMode("add")
   for _, b in ipairs(bullets.player) do
-    g.setColor(0.3, 0.8, 1.0, 0.35)
+    g.setColor(0.35, 0.85, 1.0, 0.35)
     g.rectangle("fill", b.x - 5, b.y - 12, 10, 24)
   end
   for _, b in ipairs(bullets.enemy) do
@@ -720,7 +726,7 @@ local function draw_bullets()
   end
   g.setBlendMode("alpha")
 
-  g.setColor(0.7, 0.95, 1.0)
+  g.setColor(0.75, 0.95, 1.0)
   for _, b in ipairs(bullets.player) do
     g.rectangle("fill", b.x - 2, b.y - 9, 4, 18)
   end
@@ -733,8 +739,8 @@ local function draw_bullets()
   end
 end
 
-local function draw_turrets()
-  for _, t in ipairs(turrets) do
+local function draw_sentries()
+  for _, t in ipairs(sentries) do
     local alpha = math.min(1, t.life / 2)
     local dx, dy = math.cos(t.angle), math.sin(t.angle)
     local px, py = -dy, dx
@@ -760,6 +766,7 @@ local function draw_player()
   local swing = player.moving and math.sin(player.walk) * 3 or 0
   local bob = player.moving and math.sin(player.walk * 2) * 1.5 or 0
   local base = y - bob
+  local back = -face
 
   g.setColor(0, 0, 0, 0.35)
   g.rectangle("fill", x - 9, y + 11, 18, 3)
@@ -767,6 +774,12 @@ local function draw_player()
   g.setColor(0.18, 0.45, 0.85)
   g.rectangle("fill", x - 8, base + 4 + swing, 6, 9)
   g.rectangle("fill", x + 2, base + 4 - swing, 6, 9)
+
+  g.setColor(0.34, 0.42, 0.6)
+  g.rectangle("fill", x + back * 10 - 5, base - 9, 10, 16)
+  g.setColor(1, 0.55, 0.2)
+  g.rectangle("fill", x + back * 10 - 4, base + 6, 3, 5)
+  g.rectangle("fill", x + back * 10 + 1, base + 6, 3, 5)
 
   g.setColor(0.25, 0.65, 0.95)
   g.rectangle("fill", x - 13, base - 7 - swing * 0.7, 5, 13)
@@ -780,9 +793,8 @@ local function draw_player()
   g.setColor(0.95, 0.98, 1)
   g.rectangle("fill", x - 7, base - 22, 14, 12)
   g.setColor(0.08, 0.12, 0.2)
-  g.rectangle("fill", x - 4 + face, base - 18, 2, 3)
-  g.rectangle("fill", x + 2 + face, base - 18, 2, 3)
-  g.setColor(1, 0.55, 0.25)
+  g.rectangle("fill", x - 5 + face, base - 20, 10, 5)
+  g.setColor(1, 0.85, 0.35)
   g.rectangle("fill", x - 8, base - 24, 16, 3)
 
   if player.focus then
@@ -809,13 +821,18 @@ local function draw_hud()
   g.setFont(fonts.small)
   g.setColor(0.7, 0.8, 1)
   g.print(string.format("BEST %07d", best), 16, 48)
-  g.print(string.format("ROUND %d", round), 700, 18)
-  g.setColor(1, 0.85, 0.3)
-  g.print("COINS " .. coins, 16, 76)
-  g.print("TURRETS " .. player.turret_stock .. "/" .. MAX_TURRETS, 700, 48)
+  g.print(string.format("WAVE %d", wave), 700, 18)
+  g.setColor(1, 0.82, 0.35)
+  g.print("FORGE " .. forge .. "/" .. FORGE_CAP, 16, 76)
+  g.setColor(0.16, 0.2, 0.32)
+  g.rectangle("fill", 16, 94, 160, 6)
+  g.setColor(1, 0.55, 0.18)
+  g.rectangle("fill", 16, 94, 160 * math.min(forge / FORGE_CAP, 1), 6)
+  g.print("SENTRIES " .. player.sentry_stock .. "  ACTIVE "
+    .. #sentries .. "/" .. MAX_SENTRIES, 700, 48)
   g.setColor(0.7, 0.8, 1)
-  g.print("arrows move   Z shoot   shift focus   T turret", 16, 558)
-  g.print("E shop   P pause   R restart", 16, 578)
+  g.print("arrows move   Z fire   shift focus   T sentry", 16, 558)
+  g.print("E forge   P pause   R restart", 16, 578)
 
   for i = 1, player.lives do
     local x = 700 + i * 22
@@ -831,43 +848,43 @@ local function draw_hud()
   if banner > 0 then
     g.setFont(fonts.big)
     g.setColor(1, 1, 1, math.min(1, banner))
-    local label = round % 5 == 0 and "BOSS ROUND " .. round or "ROUND " .. round
+    local label = wave % 5 == 0 and "CORE WAVE " .. wave or "WAVE " .. wave
     g.printf(label, 0, 230, W, "center")
   end
 end
 
-local function draw_shop()
+local function draw_forge_menu()
   g.setColor(0, 0, 0, 0.82)
   g.rectangle("fill", 0, 0, W, H)
 
   g.setFont(fonts.big)
-  g.setColor(1, 0.9, 0.55)
-  g.printf("BLOCK SHOP", 0, 80, W, "center")
+  g.setColor(1, 0.82, 0.4)
+  g.printf("STAR FORGE", 0, 76, W, "center")
   g.setFont(fonts.small)
-  g.setColor(0.8, 0.9, 1)
-  g.printf("coins " .. coins .. "   press 1-4 to buy, E or Esc to leave",
-    0, 132, W, "center")
+  g.setColor(0.85, 0.9, 1)
+  g.printf("forge " .. forge .. "/" .. FORGE_CAP
+    .. "   press 1-4 to craft, E or Esc to leave", 0, 128, W, "center")
 
-  for i = 1, #shop_items do
-    local item = shop_items[i]
-    local y = 180 + (i - 1) * 72
-    local level = item_level(i)
+  for i = 1, #recipes do
+    local recipe = recipes[i]
+    local y = 176 + (i - 1) * 72
+    local level = recipe_level(i)
     local progress = i == 4 and ("stock " .. level)
-      or ("level " .. level .. "/" .. item.max)
+      or ("level " .. level .. "/" .. recipe.max)
 
-    g.setColor(0.1, 0.16, 0.28)
+    g.setColor(0.11, 0.16, 0.28)
     g.rectangle("fill", 150, y, 500, 60)
-    g.setColor(0.25, 0.55, 0.85)
+    g.setColor(1, 0.48, 0.16)
     g.rectangle("fill", 150, y, 6, 60)
 
     g.setFont(fonts.mid)
     g.setColor(1, 1, 1)
-    g.print(i .. "  " .. item.name, 170, y + 6)
+    g.print(i .. "  " .. recipe.name, 170, y + 6)
     g.setFont(fonts.small)
-    g.setColor(0.75, 0.85, 1)
-    g.print(item.desc .. "   " .. progress, 170, y + 34)
-    g.setColor(1, 0.85, 0.3)
-    g.printf(item_price(i) .. " coins", 500, y + 18, 130, "right")
+    g.setColor(0.76, 0.86, 1)
+    g.print(recipe.desc .. "   " .. progress, 170, y + 34)
+    g.setColor(1, 0.82, 0.35)
+    g.printf(craft_cost(i) .. " forge", 500, y + 18, 130, "right")
   end
 end
 
@@ -884,11 +901,11 @@ end
 
 function love.draw()
   draw_stars()
-  draw_shop_door()
+  draw_forge_station()
   g.push()
   g.translate(math.sin(visual_t * 91.7) * shake * 7,
     math.cos(visual_t * 73.3) * shake * 7)
-  draw_turrets()
+  draw_sentries()
   for _, e in ipairs(enemies) do draw_enemy(e) end
   draw_bullets()
   if state == "play" then draw_player() end
@@ -896,31 +913,31 @@ function love.draw()
   g.pop()
   draw_hud()
 
-  if state == "shop" then
-    draw_shop()
+  if state == "forge" then
+    draw_forge_menu()
   elseif state == "gameover" then
-    draw_overlay("GAME OVER", string.format("score %d   -   press R to restart", score))
+    draw_overlay("HULL LOST", string.format("score %d   -   press R to restart", score))
   elseif paused then
     draw_overlay("PAUSED", "press P to resume")
   end
 end
 
 function love.keypressed(key)
-  if state == "shop" then
+  if state == "forge" then
     if key == "e" or key == "escape" then state = "play"
-    elseif key == "1" then buy_item(1)
-    elseif key == "2" then buy_item(2)
-    elseif key == "3" then buy_item(3)
-    elseif key == "4" then buy_item(4) end
+    elseif key == "1" then craft_item(1)
+    elseif key == "2" then craft_item(2)
+    elseif key == "3" then craft_item(3)
+    elseif key == "4" then craft_item(4) end
     return
   end
 
   if key == "escape" then love.event.quit() end
   if key == "p" and state == "play" then paused = not paused end
   if key == "r" and state == "gameover" then restart() end
-  if key == "e" and state == "play" and near_shop() then
+  if key == "e" and state == "play" and near_forge() then
     paused = false
-    state = "shop"
+    state = "forge"
   end
-  if key == "t" and state == "play" then place_turret() end
+  if key == "t" and state == "play" then place_sentry() end
 end
