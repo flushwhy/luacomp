@@ -129,7 +129,7 @@ let run (chunks : func list) : info =
     (fun ((r : var_ref), id, here) ->
        if Hashtbl.mem candidates id then r.res <- RStatic id
        else if Hashtbl.find owner id = here then r.res <- RLocal id
-       else r.res <- RUpval (index_of (Hashtbl.find funcs here).upvals id))
+       else r.res <- RUpval (index_of (Hashtbl.find funcs here).upvals id, id))
     !refs;
   let statics = Hashtbl.create 16 in
   Hashtbl.iter (fun id () -> Hashtbl.replace statics id (Hashtbl.find local_fns id).fid) candidates;

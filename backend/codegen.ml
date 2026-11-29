@@ -29,6 +29,7 @@ let declarations =
    declare ptr @lr_closure_new(ptr, i32)\n\
    declare i32 @lr_call(ptr, ptr, i32)\n\
    declare i32 @lr_call_ext(ptr, ptr, i32, ptr, i32)\n\
+   declare void @lr_register_fast(ptr, ptr)\n\
    declare i32 @lr_ret_array(ptr, i32)\n\
    declare i32 @lr_ret_spread(ptr, i32, ptr, i32)\n\
    declare void @lr_arg(ptr, ptr, i32, i32)\n\
@@ -40,9 +41,8 @@ let declarations =
    declare void @lr_getglobal_c(ptr, ptr, ptr)\n\
    declare i32 @lr_forin(ptr, ptr, ptr, ptr, ptr)\n\
    declare void @lr_setglobal_c(ptr, ptr, ptr)\n\
+   declare i32 @lr_getglobal_typed(ptr, ptr, ptr, i64, ptr)\n\
    declare void @lr_geti(ptr, ptr, i64)\n\
-   declare void @lr_getfield(ptr, ptr, ptr)\n\
-   declare void @lr_setfield(ptr, ptr, ptr)\n\
    declare void @lr_getd(ptr, ptr, double)\n\
    declare void @lr_seti(ptr, i64, ptr)\n\
    declare void @lr_setd(ptr, double, ptr)\n\
@@ -56,14 +56,17 @@ let declarations =
    declare double @lr_mod_f(double, double)\n\
    declare double @llvm.pow.f64(double, double)\n\
    declare double @llvm.floor.f64(double)\n\
+   declare i32 @memcmp(ptr, ptr, i64)\n\
    @lr_R = external global ptr\n"
 
-let header love =
+let header love ~profile =
   let b = Buffer.create 1024 in
   Buffer.add_string b "%V = type { i64, i64 }\n";
   List.iter (fun o -> bprintf b "declare void @lr_%s(ptr, ptr, ptr)\n" o) binops;
   List.iter (fun o -> bprintf b "declare void @lr_%s(ptr, ptr)\n" o) unops;
   Buffer.add_string b declarations;
+  if profile then
+    Buffer.add_string b "declare void @lr_profile_init(ptr, ptr)\ndeclare void @lr_profile_event(i64, i32)\n";
   if love then Buffer.add_string b "declare void @lr_love_boot()\n";
   Buffer.contents b
 
@@ -80,12 +83,20 @@ let register_modules fn_state =
     fn_state.module_state.modules
 
 let entry_code fn_state (f : func) =
+  (* Load shared boxes once. Guarded upvalue reads and writes then reuse the
+     cached pointer instead of walking the closure on every operation. *)
+  Array.iteri (fun i _ -> ignore (upval_ptr fn_state i)) f.upvals;
   List.iteri
     (fun i (d : decl) ->
        if typed_local fn_state d.did then begin
          let tmp = new_slot fn_state in
          ins fn_state "call void @lr_arg(ptr %s, ptr %%args, i32 %%nargs, i32 %d)" tmp i;
          store_typed fn_state d.did (payload_load fn_state (local_ty fn_state d.did) tmp)
+       end else if guarded_local fn_state d.did then begin
+         let ty = local_ty fn_state d.did in
+         let tmp = new_slot fn_state in
+         ins fn_state "call void @lr_arg(ptr %s, ptr %%args, i32 %%nargs, i32 %d)" tmp i;
+         init_box_typed fn_state d.did ty (payload_load fn_state ty tmp)
        end else
          ins fn_state "call void @lr_arg(ptr %s, ptr %%args, i32 %%nargs, i32 %d)" (new_local fn_state d.did) i)
     f.params;
@@ -97,50 +108,114 @@ let entry_code fn_state (f : func) =
     ins fn_state "%%nva = select i1 %%vc, i32 %%vd, i32 0"
   end;
   if f.fid = 0 then begin
+    if fn_state.module_state.profile_path <> "" then
+      ins fn_state "call void @lr_profile_init(ptr %s, ptr %s)"
+        (c_string fn_state.module_state "profile:" fn_state.module_state.profile_path)
+        (c_string fn_state.module_state "profile-digest:" fn_state.module_state.source_digest);
     register_files fn_state;
     register_modules fn_state;
+    Hashtbl.iter
+      (fun fid _ -> ins fn_state "call void @lr_register_fast(ptr @c%d, ptr %s)" fid (fast_symbol fid))
+      fn_state.module_state.fast_names;
     if fn_state.module_state.love then ins fn_state "call void @lr_love_boot()"
   end
 
 let new_fs module_state f =
   { module_state; fn = f; body = Buffer.create 1024; allocas = Buffer.create 256;
-    declared = Hashtbl.create 8; tmp = 0; terminated = false; breaks = []; ret_ty = None }
+    declared = Hashtbl.create 8; tmp = 0; terminated = false; breaks = [];
+    upvals = Hashtbl.create 8; ret_ty = None }
+
+let gen_fast_comparison module_state (f : func) comparison =
+  let symbol = variant_symbol f.fid FastCompare in
+  if claim_function module_state f FastCompare symbol then begin
+    Hashtbl.replace module_state.fast_names f.fid symbol;
+    let fn_state = new_fs module_state f in
+    Gen.fast_comparison_body fn_state comparison;
+    bprintf module_state.funcs
+      "define internal i32 %s(ptr %%a0, ptr %%a1) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
+      symbol (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
+  end
+
+let gen_typed_function_with module_state ?(variant = Typed) ?symbol (f : func) param_types return_type =
+  let symbol = Option.value symbol ~default:(variant_symbol f.fid Typed) in
+  if claim_function module_state f variant symbol then begin
+    let fn_state = new_fs module_state f in
+    fn_state.ret_ty <- Some return_type;
+    List.iteri
+      (fun i (d : decl) ->
+         ensure_slot fn_state d.did;
+         store_typed fn_state d.did (sprintf "%%a%d" i))
+      f.params;
+    Gen.block fn_state f.body;
+    if not fn_state.terminated then term fn_state "unreachable";
+    let params = String.concat ", " (List.mapi (fun i t -> sprintf "%s %%a%d" (llty t) i) param_types) in
+    bprintf module_state.funcs "define internal %s %s(%s) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
+      (llty return_type) symbol params (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
+  end
 
 let gen_typed_function module_state (f : func) param_types return_type =
-  let fn_state = new_fs module_state f in
-  fn_state.ret_ty <- Some return_type;
-  List.iteri
-    (fun i (d : decl) ->
-       ensure_slot fn_state d.did;
-       store_typed fn_state d.did (sprintf "%%a%d" i))
-    f.params;
-  Gen.block fn_state f.body;
-  if not fn_state.terminated then term fn_state "unreachable";
-  let params = String.concat ", " (List.mapi (fun i t -> sprintf "%s %%a%d" (llty t) i) param_types) in
-  bprintf module_state.funcs "define internal %s %s(%s) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
-    (llty return_type) (fname f.fid) params (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
+  gen_typed_function_with module_state f param_types return_type
+
+(* An escaped numeric function keeps its generic closure body for value calls.
+   This second scalar body is emitted under a side symbol for direct static
+   calls, so taking the function as a value does not disable its typed ABI. *)
+let gen_typed_side_entry module_state (f : func) param_types return_type =
+  let typed_state = { module_state with infer = module_state.typed_infer } in
+  gen_typed_function_with typed_state ~variant:TypedSide ~symbol:(variant_symbol f.fid TypedSide) f param_types return_type
 
 let gen_function module_state (f : func) =
   match Infer.sig_of_fid module_state.infer f.fid with
   | Some (param_types, return_type) -> gen_typed_function module_state f param_types return_type
   | None ->
-    let fn_state = new_fs module_state f in
-    entry_code fn_state f;
-    Gen.block fn_state f.body;
-    if not fn_state.terminated then term fn_state "ret i32 0";
-    let linkage = if f.fid = 0 then "" else "internal" in
-    bprintf module_state.funcs
-      "define %s i32 %s(ptr %%self, ptr %%args, i32 %%nargs) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
-      linkage (fname f.fid) (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
+    if claim_function module_state f Generic (variant_symbol f.fid Generic) then begin
+      let fn_state = new_fs module_state f in
+      entry_code fn_state f;
+      Gen.block fn_state f.body;
+      if not fn_state.terminated then term fn_state "ret i32 0";
+      let linkage = if f.fid = 0 then "" else "internal" in
+      bprintf module_state.funcs
+        "define %s i32 %s(ptr %%self, ptr %%args, i32 %%nargs) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
+        linkage (variant_symbol f.fid Generic) (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
+    end
 
-let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info) (infer : Infer.info) ~(love : bool) ~(files : string array) : string =
+let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info) (infer : Infer.info) (typed_infer : Infer.info) ~(love : bool) ~(files : string array) ~profile_path ~source_digest ~advisor_conservative ~skip_probe_lines : string =
   let module_state =
     { consts = Buffer.create 1024; funcs = Buffer.create 4096; queue = Queue.create ();
-      info; infer; keys = Hashtbl.create 64; fconsts = Hashtbl.create 16; bakes = Hashtbl.create 16;
-      modules; love; files; sites = Hashtbl.create 64; nkey = 0; nbake = 0 }
+      info; infer; typed_infer; keys = Hashtbl.create 64; fconsts = Hashtbl.create 16;
+      emitted = Hashtbl.create 32; symbol_owner = Hashtbl.create 32;
+      fast_names = Hashtbl.create 16; bakes = Hashtbl.create 16;
+      modules; love; files; sites = Hashtbl.create 64;
+      profile_path; source_digest; advisor_conservative; skip_probe_lines;
+      nkey = 0; nbake = 0 }
   in
+  let prepared = Hashtbl.create 16 in
+  let prepared_side = Hashtbl.create 16 in
+  let prepare_fast f =
+    if not (Hashtbl.mem prepared f.fid) then begin
+      Hashtbl.add prepared f.fid ();
+      match Fastcmp.plan f with
+      | Some comparison -> gen_fast_comparison module_state f comparison
+      | None -> ()
+    end
+  in
+  let prepare_side_entry f =
+    let fid = f.fid in
+    if fid <> 0 && not (Hashtbl.mem prepared_side fid || func_has_upvals module_state fid)
+       && Infer.sig_of_fid infer fid = None then
+      match Infer.sig_of_fid typed_infer fid with
+      | Some (param_types, return_type) ->
+        Hashtbl.add prepared_side fid ();
+        gen_typed_side_entry module_state f param_types return_type
+      | None -> ()
+  in
+  List.iter prepare_fast (Fastcmp.all_functions chunk);
+  List.iter (fun (_, f) -> List.iter prepare_fast (Fastcmp.all_functions f)) modules;
+  List.iter prepare_side_entry (Fastcmp.all_functions chunk);
+  List.iter (fun (_, f) -> List.iter prepare_side_entry (Fastcmp.all_functions f)) modules;
   gen_function module_state chunk;
   while not (Queue.is_empty module_state.queue) do
     gen_function module_state (Queue.pop module_state.queue)
   done;
-  String.concat "\n" [ "; generated by luacomp"; header love; Buffer.contents module_state.consts; Buffer.contents module_state.funcs ]
+  String.concat "\n"
+    [ "; generated by luacomp"; header love ~profile:(profile_path <> "");
+      Buffer.contents module_state.consts; Buffer.contents module_state.funcs ]

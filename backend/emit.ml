@@ -2,19 +2,29 @@ open Frontend
 open Ast
 open Printf
 
+type fn_variant = Generic | Typed | TypedSide | FastCompare
+
 type modstate = {
   consts : Buffer.t;
   funcs : Buffer.t;
   queue : func Queue.t;
   info : Resolve.info;
   infer : Infer.info;
+  typed_infer : Infer.info;
   keys : (string, string) Hashtbl.t;
   fconsts : (int, unit) Hashtbl.t;
+  emitted : (int * fn_variant, func) Hashtbl.t;
+  symbol_owner : (string, int * fn_variant) Hashtbl.t;
+  fast_names : (int, string) Hashtbl.t;
   bakes : (string, string) Hashtbl.t;
   modules : (string * func) list;
   love : bool;
   files : string array;
   sites : (string, string) Hashtbl.t;
+  profile_path : string;
+  source_digest : string;
+  advisor_conservative : bool;
+  skip_probe_lines : (int, unit) Hashtbl.t;
   mutable nkey : int;
   mutable nbake : int;
 }
@@ -28,6 +38,7 @@ type fn_state = {
   mutable tmp : int;
   mutable terminated : bool;
   mutable breaks : string list;
+  upvals : (int, string) Hashtbl.t;
   mutable ret_ty : Infer.ty option;
 }
 
@@ -49,6 +60,50 @@ let label fn_state l =
   raw_label fn_state l
 
 let fname fid = if fid = 0 then "@lua_main" else sprintf "@f%d" fid
+let fast_symbol fid = sprintf "@fc%d" fid
+let typed_symbol fid = sprintf "@fd%d" fid
+
+let variant_symbol fid = function
+  | Generic | Typed -> fname fid
+  | TypedSide -> typed_symbol fid
+  | FastCompare -> fast_symbol fid
+
+let variant_name = function
+  | Generic -> "generic"
+  | Typed -> "typed"
+  | TypedSide -> "typed side entry"
+  | FastCompare -> "fast comparison"
+
+let variant_label (fid, variant) = sprintf "fid %d %s" fid (variant_name variant)
+
+(* Claim a definition before writing it. The same AST function can be queued by
+   both branches of a guarded loop; that is a harmless duplicate. Two different
+   functions or ABI variants claiming one symbol is a compiler error, not
+   something to clean up after generating IR text. *)
+let claim_function module_state f variant symbol =
+  let key = (f.fid, variant) in
+  match Hashtbl.find_opt module_state.emitted key with
+  | Some existing ->
+    if existing == f then false
+    else failwith (sprintf "%s was emitted for two different functions" (variant_label key))
+  | None ->
+    (match Hashtbl.find_opt module_state.symbol_owner symbol with
+     | Some owner ->
+       failwith (sprintf "LLVM symbol %s is claimed by both %s and %s" symbol
+                   (variant_label owner) (variant_label key))
+     | None ->
+       Hashtbl.add module_state.emitted key f;
+       Hashtbl.add module_state.symbol_owner symbol key;
+       true)
+
+(* Training builds count inline hits and canonical fallbacks per source line.
+   Advisor builds only read the resulting decisions and emit no counters. *)
+let profile_event fn_state line outcome =
+  if fn_state.module_state.profile_path <> "" then
+    ins fn_state "call void @lr_profile_event(i64 %d, i32 %d)" line outcome
+
+let skip_string_probe module_state line =
+  module_state.advisor_conservative || Hashtbl.mem module_state.skip_probe_lines line
 
 (* ---- stack slots ---- *)
 
@@ -189,7 +244,39 @@ let is_boxed fn_state id = Hashtbl.mem fn_state.module_state.info.Resolve.boxed 
 let slot id = sprintf "%%l%d" id
 
 let local_ty fn_state id = Infer.local_ty fn_state.module_state.infer id
-let typed_local fn_state id = match local_ty fn_state id with Infer.TInt | Infer.TFlt -> true | _ -> false
+
+(* A captured numeric local keeps its inferred scalar type inside the shared
+   box. Assignments that could change the type make inference widen it to TAny,
+   which sends every later access through the generic value path. *)
+let guarded_local fn_state id =
+  is_boxed fn_state id
+  && match local_ty fn_state id with Infer.TInt | Infer.TFlt -> true | _ -> false
+
+let typed_local fn_state id =
+  not (is_boxed fn_state id)
+  && match local_ty fn_state id with Infer.TInt | Infer.TFlt -> true | _ -> false
+
+(* Direct calls to an escaped numeric function use a typed side entry. The
+   ordinary typed body stays for functions that never escaped; value calls and
+   closures always use the generic ABI. Upvalues need the closure self pointer,
+   so a function that captures state cannot use the scalar side entry. *)
+let func_has_upvals module_state fid =
+  match Hashtbl.find_opt module_state.infer.Infer.by_fid fid with
+  | None -> true
+  | Some id ->
+    match Hashtbl.find_opt module_state.info.Resolve.sfuncs id with
+    | Some f -> Array.length f.upvals > 0
+    | None -> true
+
+let static_call_sig module_state fid =
+  match Infer.sig_of_fid module_state.infer fid with
+  | Some (param_types, return_type) -> Some (param_types, return_type, variant_symbol fid Typed)
+  | None ->
+    match Infer.sig_of_fid module_state.typed_infer fid with
+    | Some (param_types, return_type) when fid <> 0 && not (func_has_upvals module_state fid) ->
+      Some (param_types, return_type, variant_symbol fid TypedSide)
+    | _ -> None
+
 let llty = function Infer.TInt -> "i64" | _ -> "double"
 
 let slot_type fn_state id =
@@ -220,11 +307,19 @@ let new_local fn_state id =
     b
   end else slot id
 
-let upval_ptr fn_state idx =
+let upval_ptr_raw fn_state idx =
   let p = reg fn_state and b = reg fn_state in
   ins fn_state "%s = getelementptr inbounds ptr, ptr %%self, i64 %d" p (2 + idx);
   ins fn_state "%s = load ptr, ptr %s" b p;
   b
+
+let upval_ptr fn_state idx =
+  match Hashtbl.find_opt fn_state.upvals idx with
+  | Some cached -> cached
+  | None ->
+    let b = upval_ptr_raw fn_state idx in
+    Hashtbl.replace fn_state.upvals idx b;
+    b
 
 let index_of arr id =
   let rec go i = if arr.(i) = id then i else go (i + 1) in
@@ -262,6 +357,18 @@ let box_typed fn_state ty r =
   set_tagged fn_state p (if ty = Infer.TInt then 2 else 3) (llty ty) r;
   p
 
+let box_typed_into fn_state box ty r =
+  set_tagged fn_state box (if ty = Infer.TInt then 2 else 3) (llty ty) r
+
+let init_box_typed fn_state id ty r =
+  box_typed_into fn_state (new_local fn_state id) ty r
+
+let store_box_typed_ptr fn_state box ty r =
+  box_typed_into fn_state box ty r
+
+let store_box_typed fn_state id r =
+  store_box_typed_ptr fn_state (local_ptr fn_state id) (local_ty fn_state id) r
+
 let to_double fn_state ty r =
   if ty = Infer.TInt then begin
     let d = reg fn_state in
@@ -270,11 +377,15 @@ let to_double fn_state ty r =
   end else r
 
 let init_local_value fn_state id v =
-  if typed_local fn_state id then store_typed fn_state id (payload_load fn_state (local_ty fn_state id) v)
+  let ty = local_ty fn_state id in
+  if typed_local fn_state id then store_typed fn_state id (payload_load fn_state ty v)
+  else if guarded_local fn_state id then init_box_typed fn_state id ty (payload_load fn_state ty v)
   else copy fn_state (new_local fn_state id) v
 
 let assign_local_value fn_state id v =
-  if typed_local fn_state id then store_typed fn_state id (payload_load fn_state (local_ty fn_state id) v)
+  let ty = local_ty fn_state id in
+  if typed_local fn_state id then store_typed fn_state id (payload_load fn_state ty v)
+  else if guarded_local fn_state id then store_box_typed fn_state id (payload_load fn_state ty v)
   else copy fn_state (local_ptr fn_state id) v
 
 (* ---- error sites: one pointer store per fallible operation ---- *)

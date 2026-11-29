@@ -1,0 +1,8 @@
+CHECKPOINT draw_call_churn warmup kb=<n>
+CHECKPOINT draw_call_churn seg1 kb=<n>
+CHECKPOINT draw_call_churn seg2 kb=<n>
+CHECKPOINT draw_call_churn seg3 kb=<n>
+CHECKPOINT draw_call_churn seg4 kb=<n>
+CHECKPOINT draw_call_churn seg5 kb=<n>
+CHECKPOINT draw_call_churn final kb=<n>
+SUM 32278176000

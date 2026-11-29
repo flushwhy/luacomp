@@ -1,0 +1,4 @@
+{
+  "schema": "luacomp.memory-advisor.evidence/v1",
+  "workload": "malformed",
+  "run": {

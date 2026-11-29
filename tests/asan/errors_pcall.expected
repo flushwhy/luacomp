@@ -1,0 +1,5 @@
+nil-arith	false	errors_pcall.lua:7: attempt to perform arithmetic on a nil value (local 'n')
+index	false	errors_pcall.lua:8: attempt to index a nil value (field 'a')
+custom	false	errors_pcall.lua:9: boom
+assert	false	errors_pcall.lua:10: nope
+true	1	2

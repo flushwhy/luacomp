@@ -9,6 +9,17 @@ typedef struct GCHdr {
 
 #define HDR(p) ((GCHdr *)(p) - 1)
 
+/* Conservative stack scanning deliberately reads pointer-sized stack words,
+   including ASan's stack redzones. Do not instrument the raw-word loader. */
+#if defined(__has_attribute)
+#  if __has_attribute(no_sanitize)
+#    define LR_NO_ASAN __attribute__((no_sanitize("address")))
+#  endif
+#endif
+#ifndef LR_NO_ASAN
+#  define LR_NO_ASAN
+#endif
+
 static GCHdr *all_objs;
 static void **set;
 static size_t set_cap, set_n;
@@ -96,7 +107,7 @@ static void mark_ptr(void *p) {
 
 static void mark_val(const Value *v) { if (v->tag >= T_STR) mark_ptr(v->v.p); }
 
-static void scan_range(void *lo, void *hi) {
+static void LR_NO_ASAN scan_range(void *lo, void *hi) {
   char *q = (char *)((uintptr_t)lo & ~(uintptr_t)7);
   for (; q + sizeof(void *) <= (char *)hi; q += sizeof(void *)) mark_ptr(*(void **)q);
 }

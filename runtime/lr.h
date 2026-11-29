@@ -42,6 +42,10 @@ struct Value {
 
 typedef int32_t (*LFunc)(Closure *self, Value *args, int32_t nargs);
 struct Closure { LFunc fn; int64_t nup; Value *up[]; };
+typedef int32_t (*FastCompare)(Value *left, Value *right);
+
+void lr_register_fast(Closure *closure, FastCompare compare);
+FastCompare lr_lookup_fast(Closure *closure);
 
 typedef struct { Value key, val; } Node;
 struct Table {
@@ -152,6 +156,12 @@ double lr_len_d(const Value *v);
 NORETURN void lr_throw(Value v);
 NORETURN void lr_error(const char *fmt, ...);
 
+/* cached global access (GCache is private to value.c) */
+typedef struct GCache GCache;
+void lr_getglobal_c(Value *dst, const Value *key, GCache *c);
+void lr_setglobal_c(const Value *key, const Value *val, GCache *c);
+int32_t lr_getglobal_typed(Value *dst, const Value *key, GCache *c, int64_t expected_tag, int64_t *out);
+
 int64_t lr_checkint(Value *a, int32_t n, int i, const char *fn);
 int64_t lr_optint(Value *a, int32_t n, int i, int64_t def, const char *fn);
 double lr_checknum(Value *a, int32_t n, int i, const char *fn);
@@ -180,4 +190,12 @@ void open_string(void);
 void open_table(void);
 void open_math(void);
 void open_os_io(void);
+
+#ifdef LR_PROFILE
+void lr_profile_init(const char *path, const char *source_digest);
+void lr_profile_event(int64_t id, int32_t outcome);
+#else
+#define lr_profile_init(path, source_digest) ((void)0)
+#define lr_profile_event(id, outcome) ((void)0)
+#endif
 #endif

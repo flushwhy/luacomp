@@ -19,7 +19,7 @@ false	true	false	true	true
 10	6	true	true
 false
 false
-inf	-inf	-nan
+inf	-inf	nan
 1.5	float
 -1665750000
 7.4854708605503

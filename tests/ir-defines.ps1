@@ -1,0 +1,100 @@
+# Check emitted LLVM IR structurally instead of relying on a text-level cleanup
+# pass: every function variant may be defined at most once, and the specialized
+# side entries must still be present when expected.
+param([string]$Luacomp = "")
+
+$root = Split-Path $PSScriptRoot -Parent
+$luacomp = if ($Luacomp) { $Luacomp }
+           elseif ($env:LUACOMP) { $env:LUACOMP }
+           else { Join-Path $root "luacomp.exe" }
+if (-not (Test-Path $luacomp)) { Write-Host "luacomp.exe not found. Run build.ps1 first."; exit 1 }
+
+$files = @(Get-ChildItem (Join-Path $PSScriptRoot "programs\*.lua"))
+$files += @(Get-ChildItem (Join-Path $PSScriptRoot "programs51\*.lua"))
+$files += @(Get-ChildItem (Join-Path $PSScriptRoot "bench\*.lua"))
+
+$failures = 0
+foreach ($file in $files) {
+  $flags = if ($file.DirectoryName -like "*programs51") { @("--lua", "5.1") } else { @() }
+  $ir = @(& $luacomp emit-ir $file.FullName @flags)
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL  $($file.BaseName) (emit IR)"
+    $failures++
+    continue
+  }
+
+  $counts = @{}
+  foreach ($line in $ir) {
+    if ($line -match '^define\b' -and $line -match '@[A-Za-z0-9_.]+') {
+      $symbol = $Matches[0]
+      if ($counts.ContainsKey($symbol)) { $counts[$symbol]++ }
+      else { $counts[$symbol] = 1 }
+    }
+  }
+
+  $duplicates = @($counts.GetEnumerator() | Where-Object { $_.Value -gt 1 } | ForEach-Object { "$($_.Key)x$($_.Value)" })
+  if ($duplicates.Count -gt 0) {
+    Write-Host "FAIL  $($file.BaseName) duplicate defines: $($duplicates -join ', ')"
+    $failures++
+  }
+
+  if ($file.BaseName -eq "duplicate_fid" -or $file.BaseName -eq "duplicate_fid51") {
+    $fast = @($counts.Keys | Where-Object { $_ -match '^@fc\d+$' })
+    $plain = @($counts.Keys | Where-Object { $_ -match '^@f\d+$' })
+    if ($fast.Count -lt 1 -or $plain.Count -lt 1) {
+      Write-Host "FAIL  $($file.BaseName) missing fast or ordinary function"
+      $failures++
+    }
+  }
+  if ($file.BaseName -eq "callable_side_entries" -or $file.BaseName -eq "callable_side_entries51") {
+    if (-not @($counts.Keys | Where-Object { $_ -match '^@fd\d+$' })) {
+      Write-Host "FAIL  $($file.BaseName) missing typed side entry"
+      $failures++
+    }
+  }
+  if ($file.BaseName -eq "sort_comparator_fastpath" -or $file.BaseName -eq "sort_comparator_fastpath51") {
+    if (-not @($counts.Keys | Where-Object { $_ -match '^@fc\d+$' })) {
+      Write-Host "FAIL  $($file.BaseName) missing comparator side entry"
+      $failures++
+    }
+  }
+
+  if ($file.BaseName -eq "field_key_fallback" -or $file.BaseName -eq "field_key_fallback51") {
+    $irText = $ir -join "`n"
+    if ($irText -notmatch 'call i32 @memcmp') {
+      Write-Host "FAIL  $($file.BaseName) missing inline string comparison"
+      $failures++
+    }
+    if ($irText -notmatch 'call void @lr_index') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical index fallback"
+      $failures++
+    }
+    if ($irText -notmatch 'call void @lr_setindex') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical setindex fallback"
+      $failures++
+    }
+  }
+
+  if ($file.BaseName -eq "field_call_scalars" -or $file.BaseName -eq "field_call_scalars51") {
+    $irText = $ir -join "`n"
+    $directScalarStore = 'getelementptr inbounds %V, ptr %a\d+, i64 \d+\r?\n' +
+      '\s+%t\d+ = getelementptr inbounds %V, ptr %t\d+, i32 0, i32 0\r?\n' +
+      '\s+store i64 [23], ptr %t\d+'
+    if (-not [regex]::IsMatch($irText, $directScalarStore)) {
+      Write-Host "FAIL  $($file.BaseName) missing scalar field-call argument stores"
+      $failures++
+    }
+    if ($irText -notmatch 'call i32 @lr_call_ext') {
+      Write-Host "FAIL  $($file.BaseName) missing multi-return fallback"
+      $failures++
+    }
+    if ($irText -notmatch 'call void @lr_index') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical index fallback"
+      $failures++
+    }
+  }
+}
+
+if ($failures -eq 0) { Write-Host "all emitted IR has unique function definitions" }
+else { Write-Host "$failures IR definition check(s) failed" }
+exit $(if ($failures -eq 0) { 0 } else { 1 })

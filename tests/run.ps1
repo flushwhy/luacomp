@@ -17,5 +17,39 @@ foreach ($f in $files) {
   if ($actual.TrimEnd() -eq $expected.TrimEnd()) { Write-Host "ok    $name"; $pass++ }
   else { Write-Host "FAIL  $name"; $fail++ }
 }
+# Spaceforge asset regression. The build script must stage PNGs under
+# examples/bin/spaceforge/assets, and the loader must find them when the
+# executable is started from examples/bin or from the repository root.
+$exampleBin = Join-Path $root "examples\bin"
+$stagedAssets = Join-Path (Join-Path $exampleBin "spaceforge") "assets"
+Remove-Item -Recurse -Force $stagedAssets -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force (Join-Path $exampleBin "assets") -ErrorAction SilentlyContinue
+& (Join-Path $root "examples\build.ps1")
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "FAIL  examples build"
+  $fail++
+} elseif (-not (Test-Path (Join-Path $stagedAssets "backdrop.png"))) {
+  Write-Host "FAIL  spaceforge asset staging"
+  $fail++
+} else {
+  $exe = Join-Path $exampleBin "spaceforge.exe"
+  foreach ($where in @(@("examples/bin", $exampleBin), @("repo root", $root))) {
+    Remove-Item Env:LOVE_INPUT, Env:LOVE_SHOT, Env:LOVE_SHOT_AT, Env:LOVE_HEADLESS -ErrorAction SilentlyContinue
+    $env:LOVE_FRAMES = "3"
+    Push-Location $where[1]
+    try { $output = @(& $exe 2>&1); $code = $LASTEXITCODE }
+    finally { Pop-Location }
+    Remove-Item Env:LOVE_FRAMES -ErrorAction SilentlyContinue
+    if ($code -eq 0 -and -not ($output -match 'Could not find')) {
+      Write-Host "ok    spaceforge assets from $($where[0])"
+      $pass++
+    } else {
+      Write-Host "FAIL  spaceforge assets from $($where[0]) (exit $code)"
+      $output | ForEach-Object { Write-Host $_ }
+      $fail++
+    }
+  }
+}
+
 Write-Host "$pass passed, $fail failed"
 if ($fail -gt 0) { exit 1 }

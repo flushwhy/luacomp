@@ -40,6 +40,8 @@ Build progress has a plain mode: use `--plain`, set `NO_COLOR=1`, or set `LUACOM
 
 The first build takes a few seconds. Later builds are faster because runtime objects and final executables are cached; an unchanged rebuild only parses the Lua and copies the cached program. Static literal tables are also baked into compact data before IR generation, which greatly reduces clang and lld work. The cache lives in `%LOCALAPPDATA%\luacomp` on Windows and `~/.cache/luacomp` elsewhere. Set `LUACOMP_CACHE` to move it, or `LUACOMP_NO_CACHE=1` to bypass the executable cache.
 
+An opt-in profile can guide optional fast paths. Build a training binary with `LUACOMP_PROFILE=profile.txt`, run a representative workload, then build with `LUACOMP_ADVISOR=auto LUACOMP_PROFILE=profile.txt`. Profiles carry a version and source digest; stale or malformed files warn and fall back to today's emission. `LUACOMP_ADVISOR=conservative` disables optional shortcuts without a profile. None of this changes Lua semantics: every decision keeps the canonical runtime helpers and their guards. Normal builds do not pay for counters.
+
 ## Two dialects
 
     luacomp build game.lua --lua 5.4    # default
@@ -64,7 +66,7 @@ For headless testing, set the same variables on Linux or Windows. On Windows any
 
 ## Command line examples
 
-To build the configured examples, including the LÖVE games, run `examples\build.bat` or `examples\build.ps1` on Windows, or `sh examples/build.sh` on Linux and macOS. Executables land in `examples/bin/`. The example list and any extra `luacomp` flags live in `examples/build.conf`.
+To build the configured examples, including the LÖVE games, run `examples\build.bat` or `examples\build.ps1` on Windows, or `sh examples/build.sh` on Linux and macOS. Executables land in `examples/bin/`, and any example assets are staged under `examples/bin/<name>/assets/`. The example list and any extra `luacomp` flags live in `examples/build.conf`.
 
 These read stdin or arguments and print to stdout:
 
@@ -121,15 +123,27 @@ Numeric locals, tight loops, and small local functions that only use numbers bec
     examples/   three LÖVE games, five CLI tools, one stress dungeon
     demos/      stock-LÖVE-only demos (GPU shader search)
 
+Contributors can find the source-style rules in `docs/CODE_STYLE.md`.
+
 ## Website
 
 A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve that folder with any static file server.
 
 ## Tests
 
-Run `tests\run.ps1` on Windows or `make test` on Linux. That runs 30 small programs. On the Windows toolchain used here, `meta` and `typed` crash.
+Run `tests\run.ps1` on Windows or `make test` on Linux. That runs 51 small programs. The long-standing `meta` and `typed` failures are fixed.
+
+For opt-in AddressSanitizer/UndefinedBehaviorSanitizer checks of the runtime, run `tests\asan.ps1` on Windows. Windows ASan does not provide leak detection; see `docs\MEMORY_TESTING.md` for Linux LeakSanitizer commands and coverage details.
+
+`tests\leak.ps1` checks gross retained-memory regressions with forced-GC checkpoints and private-bytes slope sampling. `tests\leak.sh` runs the same workloads with Linux ASan/LSan, with an optional Valgrind pass. These are regression checks, not proof that leaks are impossible.
+
+The offline memory-risk advisor is separate from the compiler and defaults to off. It ranks emitted IR sites for review and suggests deterministic follow-up checks; it does not declare safety or gate builds by itself. See `docs\MEMORY_ADVISOR.md` and `tests\memory-advisor.ps1`.
 
 `tests\bench.ps1` runs plain-Lua workloads through luacomp, stock Lua, and LuaJIT when available. Set `LUA` or `LUAJIT` to point at alternate interpreters.
+
+`tests\stability.ps1` runs the same workloads many times with warm-ups and reports variance and tail latency next to LuaJIT. Use `-Repeat 201` for a long stress run.
+
+`tests\game-stability.ps1` drives the Lumen Vault sources through a shared no-op LÖVE stub under both luacomp and LuaJIT. It compares timing variance and verifies that both engines issue the same number of draw calls. This isolates game Lua from the software renderer.
 
 ## License
 

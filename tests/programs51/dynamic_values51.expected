@@ -1,0 +1,16 @@
+local-int	7
+local-float	6.5
+coerce	9
+meta-add	41
+upvalue	3	3.5
+global	12
+global-coerce	6
+field	8	12
+dynamic-key	8
+meta-field	10
+meta-call	37
+mixed	3.5	8	3.5
+string-left	3
+bad-string	error
+nil	error
+global-bad	error

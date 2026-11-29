@@ -47,5 +47,13 @@ for name in $targets; do
     echo "FAILED  $name"
     exit 1
   fi
+
+  # Stage runtime assets beside the executable so examples/bin is runnable.
+  src_assets="$examples/$name/assets"
+  if [ -d "$src_assets" ]; then
+    dest_assets="$out/$name/assets"
+    mkdir -p "$dest_assets"
+    cp -R "$src_assets"/. "$dest_assets"/
+  fi
 done
 echo "examples built into $out"

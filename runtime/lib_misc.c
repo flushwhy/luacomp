@@ -88,6 +88,13 @@ NATIVE(t_getn) { return ret1(NUM(table_len(lr_checktable(a, n, 0, "getn")))); }
 
 static int sort_less(const Value *comp, const Value *x, const Value *y) {
   if (comp->tag == T_NIL) return lr_less(x, y);
+  if (comp->tag == T_FUNC) {
+    FastCompare compare = lr_lookup_fast(comp->v.f);
+    if (compare) {
+      int32_t fast_result = compare((Value *)x, (Value *)y);
+      if (fast_result) return fast_result == 2;
+    }
+  }
   Value args[2] = { *x, *y };
   int32_t r = lr_calln(comp, args, 2);
   return r > 0 && truthy_v(&lr_R[0]);

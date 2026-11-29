@@ -1,0 +1,10 @@
+error	false	true
+accum	9900	200
+rawset	7
+Gfield	9
+int	3
+coerce	4.5
+float	5.25
+meta	99	99
+metaset	105
+both	30	200	-10

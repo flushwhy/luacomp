@@ -1,0 +1,11 @@
+read	2	3
+write	6	6
+dynamic read	11
+dynamic write	12
+rehash	7	64
+meta read	42	1
+meta write	9	nil	5
+accum	13.0
+sort	one
+sort	two
+sort	three

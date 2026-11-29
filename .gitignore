@@ -2,8 +2,11 @@ _build/
 *.exe
 *.o
 *.ll
+!tests/memory-advisor/fixtures/ir/*.ll
 *.log
 *.raw
+*.pyc
+__pycache__/
 examples/bin/
 .superdesign/
 notes/

@@ -1,0 +1,13 @@
+error	false	true
+basic	3	2
+order	17	70
+after	-1	-2
+coerce	5
+dynkey	9
+meta	5
+callmeta	107
+spread	fill	3
+spreadnum	3
+va	3
+wrap	13
+log	add 1,2|add 10,7

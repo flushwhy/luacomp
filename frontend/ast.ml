@@ -1,7 +1,9 @@
 type res =
   | Unresolved
   | RLocal of int
-  | RUpval of int
+  (* Closure slot index plus the original local id, so analysis can follow
+     assignments made through captured variables. *)
+  | RUpval of int * int
   | RStatic of int
   | RGlobal
 

@@ -12,13 +12,17 @@ let usage =
   \                           [--plain] [--verbose]\n\
   \  luacomp emit-ir <main.lua> [--lua 5.1|5.4]\n\
   \  luacomp doctor        check the toolchain and show the cache\n\
-  \  luacomp clean-cache   delete cached runtime objects\n"
+  \  luacomp clean-cache   delete cached runtime objects\n\n\
+  \  Environment: CC=clang  LUACOMP_SANITIZE=address,undefined\n\
+  \               LUACOMP_ASAN=1 / LUACOMP_UBSAN=1 are short forms\n\
+  \               LUACOMP_PROFILE=path / LUACOMP_ADVISOR=auto|conservative\n"
 
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
-let die_at path line msg =
+(* Guard: mask the line to the low 20 bits before passing it to LLVM diagnostics. *)
+let die_at path line message =
   Ui.abort ();
-  Printf.eprintf "luacomp: %s:%d: %s\n" path (line land 0xFFFFF) msg;
+  Printf.eprintf "luacomp: %s:%d: %s\n" path (line land 0xFFFFF) message;
   exit 1
 
 let die msg = Ui.abort (); prerr_endline ("luacomp: " ^ msg); exit 1
@@ -31,11 +35,12 @@ let module_candidates dir name =
 
 let load_program ~love path =
   let ids = ref 0 and fids = ref 0 in
-  let names = ref [] in
+  let names = ref [] and source_texts = ref [] in
   let parse_src ?display fid file src =
     let name = match display with Some d -> d | None -> file in
     let file_id = List.length !names in
     names := !names @ [ name ];
+    source_texts := src :: !source_texts;
     total_lines := !total_lines + List.length (String.split_on_char '\n' src);
     try
       let chunk, next_id, next_fid =
@@ -44,17 +49,23 @@ let load_program ~love path =
       ids := next_id;
       fids := next_fid;
       chunk
-    with Lexer.Error (m, l) | Parser.Error (m, l) -> die_at file l m
+    with Lexer.Error (message, line) | Parser.Error (message, line) -> die_at file line message
   in
   let dir = Filename.dirname path in
   let relative file =
-    let n = String.length dir + 1 in
-    let r =
-      if dir <> "." && String.length file > n && String.sub file 0 n = dir ^ Filename.dir_sep
-      then String.sub file n (String.length file - n) else file
+    let prefix_length = String.length dir + 1 in
+    let relative_path =
+      if dir <> "." && String.length file > prefix_length
+         && String.sub file 0 prefix_length = dir ^ Filename.dir_sep
+      then String.sub file prefix_length (String.length file - prefix_length)
+      else file
     in
-    let r = if String.length r > 2 && String.sub r 0 2 = "./" then String.sub r 2 (String.length r - 2) else r in
-    String.concat "/" (String.split_on_char '\\' r)
+    let relative_path =
+      if String.length relative_path > 2 && String.sub relative_path 0 2 = "./"
+      then String.sub relative_path 2 (String.length relative_path - 2)
+      else relative_path
+    in
+    String.concat "/" (String.split_on_char '\\' relative_path)
   in
   let parse_file fid file =
     let src = try read_file file with Sys_error e -> die e in
@@ -72,9 +83,9 @@ let load_program ~love path =
            | None -> ()
            | Some file ->
              incr fids;
-             let m = parse_file !fids file in
-             mods := (name, m) :: !mods;
-             visit m
+             let module_chunk = parse_file !fids file in
+             mods := (name, module_chunk) :: !mods;
+             visit module_chunk
          end)
       (Walk.requires chunk)
   in
@@ -88,46 +99,99 @@ let load_program ~love path =
       mods := ("conf", parse_file !fids conf) :: !mods
     end
   end;
-  (main, List.rev !mods, Array.of_list !names)
+  let sources = List.rev !source_texts in
+  let source_digest =
+    Digest.to_hex
+      (Digest.string
+         (String.concat "\000"
+            (version :: string_of_bool !Lexer.lua51 :: string_of_bool love :: sources)))
+  in
+  (main, List.rev !mods, Array.of_list !names, source_digest)
 
 let analysis_summary (info : Infer.info) =
-  let typed = Hashtbl.fold (fun _ t n -> if Infer.is_num_ty t then n + 1 else n) info.Infer.tys 0 in
-  let fns = Hashtbl.fold (fun fid _ n -> if Infer.sig_of_fid info fid <> None then n + 1 else n) info.Infer.by_fid 0 in
+  let typed =
+    Hashtbl.fold (fun _ ty count -> if Infer.is_num_ty ty then count + 1 else count)
+      info.Infer.tys 0
+  in
+  let fns =
+    Hashtbl.fold
+      (fun fid _ count -> if Infer.sig_of_fid info fid <> None then count + 1 else count)
+      info.Infer.by_fid 0
+  in
   Printf.sprintf "%d numeric locals, %d numeric functions" typed fns
 
 let compile_to_ir ~love path =
   Ui.begin_ "parse" path;
-  let main, mods, files = load_program ~love path in
+  let main, mods, files, source_digest = load_program ~love path in
   Ui.finish ~detail:(Printf.sprintf "%d files, %d lines" (Array.length files) !total_lines) ();
+  let advisor = Build.advisor_mode () in
+  let requested_profile = Build.profile_requested () in
+  let profile_path =
+    if advisor = "off" then Option.value requested_profile ~default:"" else ""
+  in
+  let conservative = advisor = "conservative" in
+  let skip_probe_lines = Hashtbl.create 16 in
+  if advisor = "auto" then
+    (match requested_profile with
+     | None -> prerr_endline "luacomp: advisor profile not set; using current fast paths"
+     | Some profile_file ->
+       (match Backend.Profile.read profile_file with
+        | Error message ->
+          prerr_endline ("luacomp: ignoring profile: " ^ message)
+        | Ok profile when profile.Backend.Profile.digest <> source_digest ->
+          prerr_endline "luacomp: ignoring stale profile: source digest changed"
+        | Ok profile ->
+          Hashtbl.iter
+            (fun id () -> Hashtbl.replace skip_probe_lines id ())
+            (Backend.Profile.skip_lines profile)));
   try
     Ui.begin_ "analyze" "resolving names, inferring types";
     let chunks = main :: List.map snd mods in
     let info = Resolve.run chunks in
-    let infer = Infer.run chunks info ~lua51:!Lexer.lua51 ~enabled:(not !no_infer) in
+    let infer = Infer.run chunks info ~lua51:!Lexer.lua51 ~enabled:(not !no_infer) ~ignore_escape:false in
+    let typed_infer =
+      if !no_infer then infer
+      else Infer.run chunks info ~lua51:!Lexer.lua51 ~enabled:true ~ignore_escape:true
+    in
     Ui.finish ~detail:(analysis_summary infer) ();
     Ui.begin_ "emit IR" "writing LLVM IR";
-    let ir = Backend.Codegen.compile main mods info infer ~love ~files in
-    Ui.finish ~detail:(Printf.sprintf "%s of LLVM IR" (Ui.fmt_size (String.length ir))) ();
+    let ir =
+      Backend.Codegen.compile main mods info infer typed_infer ~love ~files
+        ~profile_path ~source_digest ~advisor_conservative:conservative
+        ~skip_probe_lines
+    in
+    let advice =
+      if conservative then "conservative advisor"
+      else if Hashtbl.length skip_probe_lines > 0
+      then Printf.sprintf "%d advisor decisions" (Hashtbl.length skip_probe_lines)
+      else "default fast paths"
+    in
+    Ui.finish ~detail:(Printf.sprintf "%s of LLVM IR, %s" (Ui.fmt_size (String.length ir)) advice) ();
     ir
   with
-  | Resolve.Error (m, l) -> die_at path l m
+  | Resolve.Error (message, line) -> die_at path line message
   | Failure m -> die (path ^ ": " ^ m)
 
 (* ---------- commands ---------- *)
 
-let contains s sub =
-  let n = String.length s and m = String.length sub in
-  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
-  go 0
+let contains text needle =
+  let text_length = String.length text and needle_length = String.length needle in
+  let rec matches_at offset =
+    offset + needle_length <= text_length
+    && (String.sub text offset needle_length = needle || matches_at (offset + 1))
+  in
+  matches_at 0
 
 let is_32bit triple =
   match String.index_opt triple '-' with
-  | Some i -> List.mem (String.sub triple 0 i) [ "i686"; "i586"; "i386"; "x86" ]
+  | Some separator_index ->
+    List.mem (String.sub triple 0 separator_index) [ "i686"; "i586"; "i386"; "x86" ]
   | None -> false
 
 let to_64bit triple =
-  let i = String.index triple '-' in
-  "x86_64" ^ String.sub triple i (String.length triple - i)
+  let separator_index = String.index triple '-' in
+  "x86_64"
+  ^ String.sub triple separator_index (String.length triple - separator_index)
 
 let cc_words () =
   match Sys.getenv_opt "CC" with
@@ -149,33 +213,39 @@ let build args =
   and target = ref None and love_flag = ref None and lua_set = ref false and gui = ref false
   and plain = ref false and verbose = ref false in
   let rec parse = function
-    | "-o" :: o :: rest -> out := Some o; parse rest
-    | "--target" :: t :: rest -> target := Some t; parse rest
-    | "--lua" :: v :: rest -> Lexer.lua51 := (v = "5.1"); lua_set := true; parse rest
+    | "-o" :: output_path :: rest -> out := Some output_path; parse rest
+    | "--target" :: target_value :: rest -> target := Some target_value; parse rest
+    | "--lua" :: dialect :: rest -> Lexer.lua51 := (dialect = "5.1"); lua_set := true; parse rest
     | "--love" :: rest -> love_flag := Some true; parse rest
     | "--no-love" :: rest -> love_flag := Some false; parse rest
     | "--gui" :: rest -> gui := true; parse rest
     | "--no-infer" :: rest -> no_infer := true; parse rest
     | "--plain" :: rest -> plain := true; parse rest
     | "--verbose" :: rest -> verbose := true; parse rest
-    | ("-O0" | "-O1" | "-O2" | "-O3" as o) :: rest -> opt := o; parse rest
+    | ("-O0" | "-O1" | "-O2" | "-O3" as level) :: rest -> opt := level; parse rest
     | "--keep-ir" :: rest -> keep := true; parse rest
-    | f :: rest when !file = None -> file := Some f; parse rest
+    | argument :: rest when !file = None -> file := Some argument; parse rest
     | [] -> ()
     | _ -> prerr_string usage; exit 2
   in
+  (* Parse arguments before touching files or emitting progress. *)
   parse args;
-  let file = match !file with Some f -> f | None -> prerr_string usage; exit 2 in
+  let file =
+    match !file with Some source_path -> source_path | None -> prerr_string usage; exit 2
+  in
   Ui.init ~plain:!plain;
-  let t0 = Ui.now () in
+  let started_at = Ui.now () in
   let main_src = try read_file file with Sys_error e -> die e in
   let love = match !love_flag with Some b -> b | None -> contains main_src "love." in
   if love && not !lua_set then Lexer.lua51 := true;
   let cc = cc_words () in
   let target = resolve_target cc !target in
+  (* Guard: reject 32-bit targets here, before IR generation or any linking. *)
   if target <> "" && is_32bit target then die "32-bit targets are not supported. Use an x86_64 target.";
   let win = target <> "" && (contains target "windows" || contains target "mingw") in
-  let out = match !out with Some o -> o | None -> Filename.remove_extension (Filename.basename file) in
+  let out =
+    match !out with Some output_name -> output_name | None -> Filename.remove_extension (Filename.basename file)
+  in
   let out = if win && not (Filename.check_suffix out ".exe") then out ^ ".exe" else out in
   Ui.banner
     (Printf.sprintf "%s %s %s" (Filename.basename file) (Ui.glyph_arrow ()) out)
@@ -183,15 +253,18 @@ let build args =
        ([ (if !Lexer.lua51 then "Lua 5.1" else "Lua 5.4") ]
         @ (if love then [ "LÖVE runtime" ] else [])
         @ [ (if target = "" then "native" else target); !opt ]));
+  (* Generate IR first, then hand it to the native build and cache. *)
   let ir = compile_to_ir ~love file in
   let cfg =
     { Build.cc; opt = !opt; target; win; mingw = contains target "mingw"; love;
-      lua51 = !Lexer.lua51; gui = !gui; verbose = !verbose }
+      lua51 = !Lexer.lua51; gui = !gui; verbose = !verbose;
+      sanitize = Build.sanitizers (); profile = Build.training_profile ();
+      advisor = Build.advisor_mode () }
   in
   (match Build.native_build cfg ~ir ~out ~keep:!keep with
    | Ok () ->
      let size = try (Unix.stat out).Unix.st_size with _ -> 0 in
-     Ui.summary ~out ~size ~seconds:(Ui.now () -. t0);
+     Ui.summary ~out ~size ~seconds:(Ui.now () -. started_at);
      Ui.shutdown ()
    | Error text ->
      Ui.fail "build" text;

@@ -1,0 +1,9 @@
+CHECKPOINT pcall_error_churn warmup kb=<n>
+CHECKPOINT pcall_error_churn seg1 kb=<n>
+CHECKPOINT pcall_error_churn seg2 kb=<n>
+CHECKPOINT pcall_error_churn seg3 kb=<n>
+CHECKPOINT pcall_error_churn seg4 kb=<n>
+CHECKPOINT pcall_error_churn seg5 kb=<n>
+CHECKPOINT pcall_error_churn final kb=<n>
+ERRORS 560000
+SUM 22400840000

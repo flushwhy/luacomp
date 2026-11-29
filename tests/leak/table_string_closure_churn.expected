@@ -1,0 +1,8 @@
+CHECKPOINT table_string_closure_churn warmup kb=<n>
+CHECKPOINT table_string_closure_churn seg1 kb=<n>
+CHECKPOINT table_string_closure_churn seg2 kb=<n>
+CHECKPOINT table_string_closure_churn seg3 kb=<n>
+CHECKPOINT table_string_closure_churn seg4 kb=<n>
+CHECKPOINT table_string_closure_churn seg5 kb=<n>
+CHECKPOINT table_string_closure_churn final kb=<n>
+SUM 37806834516

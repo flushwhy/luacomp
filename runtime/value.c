@@ -19,6 +19,62 @@ static const char *file_names[1024];
 Value lr_errval;
 static const Value NILV = { 0 };
 
+#ifdef LR_PROFILE
+typedef struct { int64_t id, hits, falls; } ProfileEntry;
+static ProfileEntry *profile_rows;
+static size_t profile_count, profile_capacity;
+static const char *profile_path;
+static const char *profile_digest;
+
+static int profile_compare(const void *left, const void *right) {
+  int64_t a = ((const ProfileEntry *)left)->id;
+  int64_t b = ((const ProfileEntry *)right)->id;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+void lr_profile_dump(void) {
+  if (!profile_path) return;
+  FILE *out = fopen(profile_path, "wb");
+  if (!out) return;
+  qsort(profile_rows, profile_count, sizeof *profile_rows, profile_compare);
+  fprintf(out, "luacomp-profile-v1\n%s\n", profile_digest ? profile_digest : "");
+  for (size_t i = 0; i < profile_count; i++)
+    fprintf(out, "%lld %lld %lld\n", (long long)profile_rows[i].id,
+            (long long)profile_rows[i].hits, (long long)profile_rows[i].falls);
+  fclose(out);
+  free(profile_rows);
+  profile_rows = NULL;
+  profile_count = profile_capacity = 0;
+}
+
+void lr_profile_init(const char *path, const char *source_digest) {
+  profile_path = path;
+  profile_digest = source_digest;
+  atexit(lr_profile_dump);
+}
+
+void lr_profile_event(int64_t id, int32_t outcome) {
+  for (size_t i = 0; i < profile_count; i++) {
+    if (profile_rows[i].id == id) {
+      if (outcome == 0) profile_rows[i].hits++;
+      else profile_rows[i].falls++;
+      return;
+    }
+  }
+  if (profile_count == profile_capacity) {
+    size_t capacity = profile_capacity ? profile_capacity * 2 : 64;
+    ProfileEntry *rows = realloc(profile_rows, capacity * sizeof *rows);
+    if (!rows) return;
+    profile_rows = rows;
+    profile_capacity = capacity;
+  }
+  profile_rows[profile_count].id = id;
+  profile_rows[profile_count].hits = outcome == 0 ? 1 : 0;
+  profile_rows[profile_count].falls = outcome == 0 ? 0 : 1;
+  profile_count++;
+}
+#endif
+
 static const char *mm_names[MM_COUNT] = {
   "__index", "__newindex", "__call", "__unm", "__concat", "__len", "__eq", "__lt", "__le",
   "__tostring", "__metatable", "__add", "__sub", "__mul", "__div", "__mod", "__pow", "__idiv"
@@ -510,8 +566,17 @@ static void index_slow(Value *dst, const Value *obj, const Value *key) {
 
 void lr_index(Value *dst, const Value *obj, const Value *key) {
   if (obj->tag == T_TABLE) {
-    const Value *v = table_get(obj->v.t, key);
-    if (v->tag != T_NIL || !obj->v.t->meta) { *dst = *v; return; }
+    Table *t = obj->v.t;
+    const Value *v = NULL;
+    if (key->tag == T_STR) {
+      Node *n = table_findstr(t, key->v.s);
+      if (n && n->val.tag != T_NIL) v = &n->val;
+    } else {
+      const Value *found = table_get(t, key);
+      if (found->tag != T_NIL) v = found;
+    }
+    if (v) { *dst = *v; return; }
+    if (!t->meta) { *dst = nil_v(); return; }
   }
   index_slow(dst, obj, key);
 }
@@ -536,11 +601,18 @@ static void setindex_slow(const Value *obj, const Value *key, const Value *val) 
 }
 
 void lr_setindex(const Value *obj, const Value *key, const Value *val) {
-  if (obj->tag == T_TABLE && !obj->v.t->meta) { table_set(obj->v.t, key, val); return; }
+  if (obj->tag == T_TABLE && !obj->v.t->meta) {
+    if (key->tag == T_STR) {
+      Node *n = table_findstr(obj->v.t, key->v.s);
+      if (n) { n->val = *val; return; }
+    }
+    table_set(obj->v.t, key, val);
+    return;
+  }
   setindex_slow(obj, key, val);
 }
 
-typedef struct { uint64_t ver; Node *node; } GCache;
+struct GCache { uint64_t ver; Node *node; };
 
 void lr_getglobal_c(Value *dst, const Value *key, GCache *c) {
   Table *g = lr_G;
@@ -556,6 +628,20 @@ void lr_setglobal_c(const Value *key, const Value *val, GCache *c) {
   lr_setindex(&(Value){ T_TABLE, { .t = g } }, key, val);
   Node *n = g->meta ? NULL : table_findnode(g, key);
   if (n) { c->ver = g->ver + 1; c->node = n; }
+}
+
+/* Typed global read: the guard reads the live node value, so writes through
+   rawset, _G, or another alias are visible even without a version change. On a
+   hit the raw payload is returned; on any miss the full value is written to
+   dst and the caller takes the generic path for coercion, metatables, errors. */
+int32_t lr_getglobal_typed(Value *dst, const Value *key, GCache *c, int64_t expected_tag, int64_t *out) {
+  Table *g = lr_G;
+  if (c->ver == g->ver + 1 && !g->meta && c->node->val.tag == expected_tag) {
+    *out = c->node->val.v.i;
+    return 1;
+  }
+  lr_getglobal_c(dst, key, c);
+  return 0;
 }
 
 void lr_geti(Value *dst, const Value *obj, int64_t i) {
@@ -593,24 +679,6 @@ void lr_setd(const Value *obj, double d, const Value *val) {
   lr_setindex(obj, &k, val);
 }
 
-void lr_getfield(Value *dst, const Value *obj, const Value *key) {
-  if (obj->tag == T_TABLE) {
-    Table *t = obj->v.t;
-    Node *n = table_findstr(t, key->v.s);
-    if (n && n->val.tag != T_NIL) { *dst = n->val; return; }
-    if (!t->meta) { *dst = nil_v(); return; }
-  }
-  index_slow(dst, obj, key);
-}
-
-void lr_setfield(const Value *obj, const Value *key, const Value *val) {
-  if (obj->tag == T_TABLE && !obj->v.t->meta) {
-    Node *n = table_findstr(obj->v.t, key->v.s);
-    if (n) { n->val = *val; return; }
-  }
-  lr_setindex(obj, key, val);
-}
-
 void lr_getglobal(Value *dst, const Value *key) { lr_index(dst, &(Value){ T_TABLE, { .t = lr_G } }, key); }
 void lr_setglobal(const Value *key, const Value *val) { lr_setindex(&(Value){ T_TABLE, { .t = lr_G } }, key, val); }
 
@@ -626,6 +694,44 @@ static int32_t call_slow(const Value *f, Value *args, int32_t n, int named) {
   buf[0] = *f;
   if (n) memcpy(buf + 1, args, (size_t)n * sizeof(Value));
   return lr_calln(h, buf, n + 1);
+}
+
+/* Closure layout stays unchanged. Fast comparison entries live in a small
+   side table so table.sort can find a specialized comparator with one tight
+   pointer lookup and fall back to the ordinary call path on any miss. */
+#define FAST_TABLE_SIZE 256
+static Closure *fast_keys[FAST_TABLE_SIZE];
+static FastCompare fast_values[FAST_TABLE_SIZE];
+
+static size_t fast_slot(Closure *closure) {
+  uint64_t bits = (uint64_t)(uintptr_t)closure;
+  bits ^= bits >> 33;
+  bits *= 0xff51afd7ed558ccdULL;
+  bits ^= bits >> 33;
+  return (size_t)bits & (FAST_TABLE_SIZE - 1);
+}
+
+void lr_register_fast(Closure *closure, FastCompare compare) {
+  if (!closure || !compare) return;
+  size_t slot = fast_slot(closure);
+  for (size_t probe = 0; probe < FAST_TABLE_SIZE; probe++) {
+    size_t index = (slot + probe) & (FAST_TABLE_SIZE - 1);
+    if (!fast_keys[index] || fast_keys[index] == closure) {
+      fast_keys[index] = closure;
+      fast_values[index] = compare;
+      return;
+    }
+  }
+}
+
+FastCompare lr_lookup_fast(Closure *closure) {
+  size_t slot = fast_slot(closure);
+  for (size_t probe = 0; probe < FAST_TABLE_SIZE; probe++) {
+    size_t index = (slot + probe) & (FAST_TABLE_SIZE - 1);
+    if (!fast_keys[index]) return NULL;
+    if (fast_keys[index] == closure) return fast_values[index];
+  }
+  return NULL;
 }
 
 int32_t lr_calln(const Value *f, Value *args, int32_t n) {

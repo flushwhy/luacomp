@@ -10,9 +10,83 @@ type cfg = {
   lua51 : bool;
   gui : bool;
   verbose : bool;
+  sanitize : string list;
+  profile : bool;
+  advisor : string;
 }
 
 let core = [ "gc.c"; "table.c"; "value.c"; "coroutine.c"; "lib_base.c" ]
+
+(* lr_throw is the longjmp target boundary. Keep its object out of ThinLTO:
+   cross-module inlining on this toolchain can leave longjmp with a stale stack
+   frame, which shows up as STATUS_BAD_STACK after pcall catches an error. *)
+let no_lto = [ "value.c" ]
+
+(* Opt-in sanitizers. Normal builds leave LUACOMP_SANITIZE unset and pay nothing. *)
+let truthy = function
+  | Some value -> List.mem (String.lowercase_ascii (String.trim value)) [ "1"; "true"; "yes" ]
+  | None -> false
+
+let profile_requested () =
+  match Sys.getenv_opt "LUACOMP_PROFILE" with
+  | Some value when String.trim value <> "" -> Some value
+  | _ -> None
+
+let advisor_cache = ref None
+
+let advisor_mode () =
+  match !advisor_cache with
+  | Some mode -> mode
+  | None ->
+    let normalize value =
+      match String.lowercase_ascii (String.trim value) with
+      | "0" | "off" | "none" | "false" -> "off"
+      | "1" | "true" | "yes" | "auto" -> "auto"
+      | "conservative" -> "conservative"
+      | other ->
+        prerr_endline ("luacomp: unknown LUACOMP_ADVISOR value: " ^ other ^ "; using default fast paths");
+        "off"
+    in
+    let mode =
+      match Sys.getenv_opt "LUACOMP_ADVISOR" with Some value -> normalize value | None -> "off"
+    in
+    advisor_cache := Some mode;
+    mode
+
+let training_profile () =
+  profile_requested () <> None && advisor_mode () = "off"
+
+let sanitizers () =
+  let requested =
+    match Sys.getenv_opt "LUACOMP_SANITIZE" with
+    | Some value when String.trim value <> "" ->
+      let parts =
+        String.split_on_char ',' value
+        |> List.map String.lowercase_ascii
+        |> List.map String.trim
+        |> List.filter (( <> ) "")
+      in
+      if parts = [ "1" ] || parts = [ "true" ] || parts = [ "yes" ] then [ "address" ]
+      else if parts = [ "all" ] then [ "address"; "undefined" ]
+      else if parts = [ "none" ] then []
+      else parts
+    | _ -> []
+  in
+  let requested =
+    if truthy (Sys.getenv_opt "LUACOMP_ASAN") then "address" :: requested else requested
+  in
+  let requested =
+    if truthy (Sys.getenv_opt "LUACOMP_UBSAN") then "undefined" :: requested else requested
+  in
+  let supported name = List.mem name [ "address"; "undefined" ] in
+  let unknown = List.filter (fun name -> not (supported name)) requested in
+  if unknown <> [] then
+    Ui.warn ("ignoring unknown sanitizer(s): " ^ String.concat ", " unknown);
+  List.sort_uniq String.compare (List.filter supported requested)
+
+let sanitize_flags names =
+  if names = [] then []
+  else "-g" :: "-fno-omit-frame-pointer" :: List.map (fun name -> "-fsanitize=" ^ name) names
 
 (* ---------- small helpers ---------- *)
 
@@ -21,34 +95,39 @@ let read_text path = try In_channel.with_open_bin path In_channel.input_all with
 let append_text path text =
   Out_channel.with_open_gen [ Open_append; Open_creat; Open_binary ] 0o644 path (fun oc -> output_string oc text)
 
-let rec mkdir_p d =
-  if d <> "" && not (Sys.file_exists d) then begin
-    mkdir_p (Filename.dirname d);
-    try Sys.mkdir d 0o755 with Sys_error _ -> ()
+(* Guard: stop at the filesystem root instead of recursing forever. *)
+let rec mkdir_p directory =
+  if directory <> "" && not (Sys.file_exists directory) then begin
+    mkdir_p (Filename.dirname directory);
+    try Sys.mkdir directory 0o755 with Sys_error _ -> ()
   end
 
 let rec rm_rf path =
   if Sys.file_exists path then
     if Sys.is_directory path then begin
-      Array.iter (fun f -> rm_rf (path // f)) (Sys.readdir path);
+      Array.iter (fun entry -> rm_rf (path // entry)) (Sys.readdir path);
       try Sys.rmdir path with Sys_error _ -> ()
     end else try Sys.remove path with Sys_error _ -> ()
 
 let rec dir_size path =
   if not (Sys.file_exists path) then 0
-  else if Sys.is_directory path then Array.fold_left (fun n f -> n + dir_size (path // f)) 0 (Sys.readdir path)
+  else if Sys.is_directory path then
+    Array.fold_left (fun size entry -> size + dir_size (path // entry)) 0 (Sys.readdir path)
   else try (Unix.stat path).Unix.st_size with _ -> 0
 
 let cache_root () =
   let tmp = Filename.get_temp_dir_name () // "luacomp" in
   match Sys.getenv_opt "LUACOMP_CACHE" with
-  | Some d when d <> "" -> d
+  | Some directory when directory <> "" -> directory
   | _ ->
-    if Sys.win32 then (match Sys.getenv_opt "LOCALAPPDATA" with Some d -> d // "luacomp" | None -> tmp)
+    if Sys.win32 then
+      (match Sys.getenv_opt "LOCALAPPDATA" with
+       | Some directory -> directory // "luacomp"
+       | None -> tmp)
     else
       match (Sys.getenv_opt "XDG_CACHE_HOME", Sys.getenv_opt "HOME") with
-      | Some d, _ when d <> "" -> d // "luacomp"
-      | _, Some h -> h // ".cache" // "luacomp"
+      | Some directory, _ when directory <> "" -> directory // "luacomp"
+      | _, Some home -> home // ".cache" // "luacomp"
       | _ -> tmp
 
 (* ---------- processes ---------- *)
@@ -62,48 +141,51 @@ let run ?(verbose = false) ~log cmd args =
     let argv = pre @ args in
     if verbose then prerr_endline (String.concat " " (prog :: argv));
     (try
-       let fd = Unix.openfile log [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o644 in
-       let pid = Unix.create_process prog (Array.of_list (prog :: argv)) Unix.stdin fd fd in
-       Unix.close fd;
+       let log_fd = Unix.openfile log [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o644 in
+       let pid = Unix.create_process prog (Array.of_list (prog :: argv)) Unix.stdin log_fd log_fd in
+       Unix.close log_fd;
        wait pid = Unix.WEXITED 0
-     with Unix.Unix_error (e, _, _) ->
-       append_text log (Printf.sprintf "cannot run '%s': %s\n" prog (Unix.error_message e));
+     with Unix.Unix_error (error, _, _) ->
+       append_text log (Printf.sprintf "cannot run '%s': %s\n" prog (Unix.error_message error));
        false)
 
 let capture cmd args =
   let log = Filename.temp_file "luacomp" ".out" in
-  let ok = run ~log cmd args in
+  let succeeded = run ~log cmd args in
   let text = String.trim (read_text log) in
   (try Sys.remove log with _ -> ());
-  if ok then text else ""
+  if succeeded then text else ""
 
-let first_line s = match String.split_on_char '\n' s with l :: _ -> String.trim l | [] -> ""
+let first_line text =
+  match String.split_on_char '\n' text with line :: _ -> String.trim line | [] -> ""
 
-let copy_file src dst =
-  let tmp = dst ^ ".tmp" in
-  mkdir_p (Filename.dirname dst);
-  let text = In_channel.with_open_bin src In_channel.input_all in
-  Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
-  (try Sys.remove dst with _ -> ());
-  Sys.rename tmp dst
+let copy_file source destination =
+  let temporary_file = destination ^ ".tmp" in
+  mkdir_p (Filename.dirname destination);
+  let text = In_channel.with_open_bin source In_channel.input_all in
+  Out_channel.with_open_bin temporary_file (fun output_channel -> output_string output_channel text);
+  (try Sys.remove destination with _ -> ());
+  Sys.rename temporary_file destination
 
+(* Guard: "0" means enabled so scripts can leave the variable set. *)
 let cache_disabled () =
   match Sys.getenv_opt "LUACOMP_NO_CACHE" with
-  | Some v -> v <> "" && v <> "0"
+  | Some setting -> setting <> "" && setting <> "0"
   | None -> false
 
 let lld_version () =
   List.fold_left
-    (fun found n -> if found <> "" then found else capture [ n ] [ "--version" ])
+    (fun found candidate -> if found <> "" then found else capture [ candidate ] [ "--version" ])
     "" [ "ld.lld"; "lld-link"; "lld" ]
 
 let exe_cache_path root key = root // "exe" // String.sub key 0 2 // key
 
 let exe_cache_key cfg ~ir ~version ~runtime_digest =
   let fields =
-    [ "exe-v1";
+    [ "exe-v3";
       version;
       String.concat " " cfg.cc;
+      String.concat "," cfg.sanitize;
       cfg.opt;
       cfg.target;
       string_of_bool cfg.win;
@@ -111,6 +193,8 @@ let exe_cache_key cfg ~ir ~version ~runtime_digest =
       string_of_bool cfg.love;
       string_of_bool cfg.lua51;
       string_of_bool cfg.gui;
+      string_of_bool cfg.profile;
+      cfg.advisor;
       lld_version ();
       runtime_digest;
       Digest.to_hex (Digest.string ir) ]
@@ -119,18 +203,21 @@ let exe_cache_key cfg ~ir ~version ~runtime_digest =
 
 (* ---------- runtime objects ---------- *)
 
-let is_love_src n = String.length n >= 4 && String.sub n 0 4 = "love"
+let is_love_src name = String.length name >= 4 && String.sub name 0 4 = "love"
 
 let sources cfg =
   List.filter_map
-    (fun (n, _) -> if Filename.check_suffix n ".c" && (cfg.love || not (is_love_src n)) then Some n else None)
+    (fun (name, _) ->
+       if Filename.check_suffix name ".c" && (cfg.love || not (is_love_src name)) then Some name else None)
     Runtime_src.files
 
 let flags_for cfg ~lto name =
   (cfg.opt :: "-w" :: (if cfg.target = "" then [] else [ "--target=" ^ cfg.target ]))
   @ (if cfg.lua51 then [ "-DLUA51=1" ] else [])
   @ (if name = "lib_base.c" && cfg.love then [ "-DLR_LOVE=1" ] else [])
-  @ if lto && List.mem name core then [ "-flto=thin" ] else []
+  @ (if cfg.profile then [ "-DLR_PROFILE=1" ] else [])
+  @ sanitize_flags cfg.sanitize
+  @ if lto && List.mem name core && not (List.mem name no_lto) then [ "-flto=thin" ] else []
 
 let runtime_digest () =
   Digest.to_hex (Digest.string (String.concat "\000" (List.map snd Runtime_src.files)))
@@ -140,9 +227,10 @@ let ensure_sources root digest =
   if not (Sys.file_exists (dir // ".done")) then begin
     mkdir_p dir;
     List.iter
-      (fun (n, text) -> Out_channel.with_open_bin (dir // n) (fun oc -> output_string oc text))
+      (fun (name, text) ->
+         Out_channel.with_open_bin (dir // name) (fun output_channel -> output_string output_channel text))
       Runtime_src.files;
-    Out_channel.with_open_bin (dir // ".done") (fun oc -> output_string oc "ok")
+    Out_channel.with_open_bin (dir // ".done") (fun output_channel -> output_string output_channel "ok")
   end;
   dir
 
@@ -151,33 +239,41 @@ let object_path root ~version ~digest cfg ~lto name =
   root // "obj" // (Filename.remove_extension name ^ "-" ^ String.sub (Digest.to_hex (Digest.string key)) 0 12 ^ ".o")
 
 let compile_all cfg root ~version ~digest ~src_dir ~lto =
-  let names = sources cfg in
-  let total = List.length names in
-  let objs = List.map (fun n -> (n, object_path root ~version ~digest cfg ~lto n)) names in
-  let missing = List.filter (fun (_, o) -> not (Sys.file_exists o)) objs in
+  let source_names = sources cfg in
+  let total = List.length source_names in
+  let objects =
+    List.map (fun name -> (name, object_path root ~version ~digest cfg ~lto name)) source_names
+  in
+  let missing =
+    List.filter (fun (_, object_file) -> not (Sys.file_exists object_file)) objects
+  in
   let lock = Mutex.create () in
   let finished = ref (total - List.length missing) and failure = ref None in
   Ui.set_progress !finished total;
-  let job (n, obj) () =
-    let tmp = obj ^ ".tmp" and log = obj ^ ".log" in
-    (try Sys.remove log with _ -> ());
-    let ok = run ~verbose:cfg.verbose ~log cfg.cc ([ "-c"; src_dir // n; "-o"; tmp ] @ flags_for cfg ~lto n) in
+  (* Build into a temporary file; only replace the cached object after success. *)
+  let job (name, object_file) () =
+    let temporary_file = object_file ^ ".tmp" and log_file = object_file ^ ".log" in
+    (try Sys.remove log_file with _ -> ());
+    let succeeded =
+      run ~verbose:cfg.verbose ~log:log_file cfg.cc
+        ([ "-c"; src_dir // name; "-o"; temporary_file ] @ flags_for cfg ~lto name)
+    in
     Mutex.lock lock;
-    if ok then begin
-      (try Sys.remove obj with _ -> ());
-      Sys.rename tmp obj;
+    if succeeded then begin
+      (try Sys.remove object_file with _ -> ());
+      Sys.rename temporary_file object_file;
       incr finished;
       Ui.set_progress !finished total
-    end else if !failure = None then failure := Some (n, read_text log);
+    end else if !failure = None then failure := Some (name, read_text log_file);
     Mutex.unlock lock
   in
-  List.iter Thread.join (List.map (fun m -> Thread.create (job m) ()) missing);
-  (List.map snd objs, total - List.length missing, List.length missing, !failure)
+  List.iter Thread.join (List.map (fun spec -> Thread.create (job spec) ()) missing);
+  (List.map snd objects, total - List.length missing, List.length missing, !failure)
 
 (* ---------- link ---------- *)
 
-let link cfg ~lto ~objs ~ll ~out ~log ~thin_cache =
-  let tgt = if cfg.target = "" then [] else [ "--target=" ^ cfg.target ] in
+let link cfg ~lto ~objects ~ir_file ~out ~log ~thin_cache =
+  let target_flags = if cfg.target = "" then [] else [ "--target=" ^ cfg.target ] in
   let libs =
     (if cfg.win then [] else [ "-lm" ])
     @ (if cfg.win && cfg.love && cfg.mingw then [ "-luser32"; "-lgdi32"; "-lwinmm" ] else [])
@@ -192,11 +288,17 @@ let link cfg ~lto ~objs ~ll ~out ~log ~thin_cache =
       else if cfg.win && not cfg.mingw then [ "-Xlinker"; "/lldltocache:" ^ thin_cache ]
       else [ "-Wl,--thinlto-cache-dir=" ^ thin_cache ]
     in
-    (cfg.opt :: "-w" :: tgt) @ (if lto then [ "-flto=thin"; "-fuse-ld=lld" ] else []) @ cache_flags @ (ll :: objs) @ libs @ [ "-o"; out ]
+    (cfg.opt :: "-w" :: target_flags)
+    @ (if lto then [ "-flto=thin"; "-fuse-ld=lld" ] else [])
+    @ sanitize_flags cfg.sanitize
+    @ cache_flags @ (ir_file :: objects) @ libs @ [ "-o"; out ]
   in
   run ~verbose:cfg.verbose ~log cfg.cc args
 
-let first_lines n text = String.split_on_char '\n' text |> List.filteri (fun i _ -> i < n) |> String.concat "\n"
+let first_lines line_count text =
+  String.split_on_char '\n' text
+  |> List.filteri (fun line_index _ -> line_index < line_count)
+  |> String.concat "\n"
 
 let native_build cfg ~ir ~out ~keep =
   let root = cache_root () in
@@ -207,25 +309,33 @@ let native_build cfg ~ir ~out ~keep =
   let key = exe_cache_key cfg ~ir ~version ~runtime_digest:digest in
   let cached_exe = exe_cache_path root key in
   let write_keep () =
-    if keep then Out_channel.with_open_bin (Filename.remove_extension out ^ ".ll") (fun oc -> output_string oc ir)
+    if keep then
+      Out_channel.with_open_bin (Filename.remove_extension out ^ ".ll")
+        (fun output_channel -> output_string output_channel ir)
   in
   let build_fresh () =
     let project = String.sub (Digest.to_hex (Digest.string (Sys.getcwd () // out))) 0 10 in
     let work = root // "tmp" // project in
     mkdir_p work;
-    let ll = work // "prog.ll" and log = work // "link.log" in
-    Out_channel.with_open_bin ll (fun oc -> output_string oc ir);
+    let ir_file = work // "prog.ll" and log_file = work // "link.log" in
+    Out_channel.with_open_bin ir_file (fun output_channel -> output_string output_channel ir);
     let src_dir = ensure_sources root digest in
-    let attempt lto =
+    let attempt use_lto =
       Ui.begin_ "runtime" "preparing";
-      let objs, obj_cached, built, failure = compile_all cfg root ~version ~digest ~src_dir ~lto in
+      let objects, obj_cached, built, failure =
+        compile_all cfg root ~version ~digest ~src_dir ~lto:use_lto
+      in
       match failure with
       | Some (name, text) -> Error (Printf.sprintf "runtime/%s\n%s" name (first_lines 25 text))
       | None ->
-        Ui.finish ~detail:(Printf.sprintf "%d files (%d cached, %d compiled)" (obj_cached + built) obj_cached built) ();
-        Ui.begin_ "link" (if lto then "ThinLTO + lld" else "standard linker");
-        (try Sys.remove log with _ -> ());
-        if link cfg ~lto ~objs ~ll ~out ~log ~thin_cache:(root // "thin") then (Ui.finish (); Ok ()) else Error (first_lines 25 (read_text log))
+        Ui.finish
+          ~detail:(Printf.sprintf "%d files (%d cached, %d compiled)" (obj_cached + built) obj_cached built)
+          ();
+        Ui.begin_ "link" (if use_lto then "ThinLTO + lld" else "standard linker");
+        (try Sys.remove log_file with _ -> ());
+        if link cfg ~lto:use_lto ~objects ~ir_file ~out ~log:log_file ~thin_cache:(root // "thin")
+        then (Ui.finish (); Ok ())
+        else Error (first_lines 25 (read_text log_file))
     in
     let result =
       if cfg.opt = "-O0" then attempt false
@@ -241,7 +351,7 @@ let native_build cfg ~ir ~out ~keep =
      | Ok () when not (cache_disabled ()) ->
        (try mkdir_p (Filename.dirname cached_exe); copy_file out cached_exe with _ -> ())
      | _ -> ());
-    (try Sys.remove log with _ -> ());
+    (try Sys.remove log_file with _ -> ());
     result
   in
   let cache_hit = not (cache_disabled ()) && Sys.file_exists cached_exe in
@@ -265,8 +375,10 @@ let native_build cfg ~ir ~out ~keep =
 
 let doctor cc =
   let root = cache_root () in
-  let say ok label text =
-    Printf.printf " %s %-10s %s\n" (if ok then Ui.green (Ui.glyph_ok ()) else Ui.red (Ui.glyph_fail ())) label text
+  let say succeeded label text =
+    Printf.printf " %s %-10s %s\n"
+      (if succeeded then Ui.green (Ui.glyph_ok ()) else Ui.red (Ui.glyph_fail ()))
+      label text
   in
   let version = first_line (capture cc [ "--version" ]) in
   say (version <> "") "clang" (if version = "" then "not found on PATH. Install LLVM." else version);
@@ -274,4 +386,12 @@ let doctor cc =
   if triple <> "" then say true "target" triple;
   let lld = lld_version () in
   say (lld <> "") "lld" (if lld <> "" then "found (needed for ThinLTO)" else "not found: builds fall back to slower code");
+  let sanitize = sanitizers () in
+  say (sanitize <> []) "sanitize"
+    (if sanitize = [] then "off (set LUACOMP_SANITIZE=address to enable)"
+     else String.concat "," sanitize);
+  say (training_profile ()) "profile"
+    (if training_profile () then "on (runtime counters are written at exit)"
+     else "off (set LUACOMP_PROFILE=path to enable)");
+  say true "advisor" (advisor_mode ());
   say true "cache" (Printf.sprintf "%s  (%s)" root (Ui.fmt_size (dir_size root)))

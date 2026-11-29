@@ -10,12 +10,39 @@ type lvalue =
   | LField of string * string * int * string option
   | LNum of string * string * Infer.ty * int * string option
 
+(* A numeric operand for guarded arithmetic. Cached globals carry a hit flag:
+   on a hit the cached tag and raw payload are known good, on a miss the boxed
+   slot holds the real value and the generic checks/payloads are used instead. *)
+type arith_opd = {
+  slot : string;
+  is_int : string;
+  is_flt : string;
+  payload_i : unit -> string;
+  payload_d : unit -> string;
+  known : (string * Infer.ty * string) option;
+}
+
 let is_multi = function Call _ | MethCall _ | Vararg -> true | _ -> false
+
+let arithmetic_op = function
+  | Add | Sub | Mul | Div | IDiv | Mod | Pow -> true
+  | _ -> false
 
 let split_multi exprs =
   match List.rev exprs with
   | last :: init when is_multi last -> (List.rev init, Some last)
   | _ -> (exprs, None)
+
+let rec strip_parens = function
+  | Paren inner -> strip_parens inner
+  | other -> other
+
+let field_call_shape = function
+  | Call (callee, args, call_line) ->
+    (match strip_parens callee with
+     | Index (obj, Str key, field_line) -> Some (obj, key, field_line, args, call_line)
+     | _ -> None)
+  | _ -> None
 
 let binop_fn = function
   | Add -> "lr_add" | Sub -> "lr_sub" | Mul -> "lr_mul" | Div -> "lr_div"
@@ -29,8 +56,31 @@ let static_fid fn_state = function
   | _ -> None
 
 let ty_of fn_state e = Infer.type_of fn_state.module_state.infer e
-let numeric fn_state e = match ty_of fn_state e with Infer.TInt | Infer.TFlt -> true | _ -> false
+let rec contains_global e =
+  match e with
+  | Var { res = RGlobal; _ } -> true
+  | Bin (_, a, b, _) -> contains_global a || contains_global b
+  | Un (_, a, _) -> contains_global a
+  | Paren a -> contains_global a
+  | Call (f, args, _) -> contains_global f || List.exists contains_global args
+  | _ -> false
+
+(* Globals stay on the boxed/guarded path: the typed cache is consulted inside
+   guarded_arith, where a tag miss can still fall back to generic Lua semantics. *)
+let numeric fn_state e =
+  not (contains_global e) && match ty_of fn_state e with Infer.TInt | Infer.TFlt -> true | _ -> false
 let same_typed a b = (a = Infer.TInt && b = Infer.TInt) || (a = Infer.TFlt && b = Infer.TFlt)
+
+let new_i64_slot fn_state =
+  let n = sprintf "%%q%d" (fresh fn_state) in
+  bprintf fn_state.allocas "  %s = alloca i64, align 8\n" n;
+  ins fn_state "store i64 0, ptr %s" n;
+  n
+
+let typed_global_ty fn_state name =
+  match Hashtbl.find_opt fn_state.module_state.infer.gtys name with
+  | Some (Infer.TInt | Infer.TFlt) as t -> t
+  | _ -> None
 
 let describe = function
   | Var { res = RGlobal; name; _ } -> Some (sprintf "global '%s'" name)
@@ -60,10 +110,7 @@ let rec expr fn_state (e : expr) : string =
   | Index (o, (Str _ as k), l) ->
     let obj = expr fn_state o in
     let key = expr fn_state k in
-    let r = new_slot fn_state in
-    set_site fn_state l (describe o) None;
-    table_get_str fn_state obj key r;
-    r
+    string_index_slot fn_state obj key l (describe o)
   | Index (o, k, l) when numeric fn_state k ->
     let obj = expr fn_state o in
     let kv = num fn_state k in
@@ -78,7 +125,12 @@ let rec expr fn_state (e : expr) : string =
     let key = expr fn_state k in
     let r = new_slot fn_state in
     set_site fn_state l (describe o) None;
-    ins fn_state "call void @lr_index(ptr %s, ptr %s, ptr %s)" r obj key;
+    guarded_runtime_string_access fn_state obj key l
+      (fun node ->
+        let v = reg fn_state in
+        ins fn_state "%s = load %%V, ptr %s" v (offset_ptr fn_state node 16);
+        ins fn_state "store %%V %s, ptr %s" v r)
+      (fun () -> ins fn_state "call void @lr_index(ptr %s, ptr %s, ptr %s)" r obj key);
     r
   | Call _ | MethCall _ ->
     let n = call_raw fn_state e in
@@ -108,6 +160,21 @@ let rec expr fn_state (e : expr) : string =
     ins fn_state "call void @%s(ptr %s, ptr %s)" f r x;
     r
   | Bin ((And | Or) as op, a, b, _) -> short_circuit fn_state op a b
+  | Bin ((Lt | Le | Gt | Ge) as op, a, b, line)
+    when table_access_expr a <> None || table_access_expr b <> None ->
+    (* Returned comparisons need a boxed boolean; conditions use the same
+       helper but keep its unboxed i1 result. *)
+    let evaluated_left = expr fn_state a in
+    let evaluated_right = expr fn_state b in
+    let swapped = op = Gt || op = Ge in
+    let compare_left = if swapped then evaluated_right else evaluated_left in
+    let compare_right = if swapped then evaluated_left else evaluated_right in
+    let normalized_op = match op with Gt -> Lt | Ge -> Le | other -> other in
+    relational_compare_value fn_state normalized_op compare_left compare_right line (describe a) (describe b)
+  | Bin (op, a, b, l) when arithmetic_op op ->
+    let left = make_operand fn_state a in
+    let right = make_operand fn_state b in
+    guarded_arith fn_state op left right l (describe a) (describe b)
   | Bin (op, a, b, l) ->
     let x = expr fn_state a in
     let y = expr fn_state b in
@@ -134,7 +201,7 @@ and var_get fn_state (r : var_ref) =
   match r.res with
   | RLocal id when typed_local fn_state id -> box_typed fn_state (local_ty fn_state id) (load_typed fn_state id)
   | RLocal id -> local_ptr fn_state id
-  | RUpval i -> upval_ptr fn_state i
+  | RUpval (index, _) -> upval_ptr fn_state index
   | RStatic id -> func_const fn_state.module_state (Hashtbl.find fn_state.module_state.info.Resolve.statics id)
   | RGlobal ->
     let t = new_slot fn_state in
@@ -150,7 +217,11 @@ and num fn_state e : string =
   | Int n -> Int64.to_string n
   | Float f -> sprintf "0x%016Lx" (Int64.bits_of_float f)
   | Paren e -> num fn_state e
-  | Var { res = RLocal id; _ } -> load_typed fn_state id
+  | Var { res = RLocal id; _ } when typed_local fn_state id -> load_typed fn_state id
+  | Var { res = RLocal id; _ } when guarded_local fn_state id ->
+    payload_load fn_state (local_ty fn_state id) (local_ptr fn_state id)
+  | Var { res = RUpval (index, id); _ } when guarded_local fn_state id ->
+    payload_load fn_state (local_ty fn_state id) (upval_ptr fn_state index)
   | Un (Neg, a, _) ->
     let x = num fn_state a in
     let r = reg fn_state in
@@ -163,14 +234,14 @@ and num fn_state e : string =
 
 and typed_call fn_state f args l =
   let fid = match static_fid fn_state f with Some fid -> fid | None -> failwith "internal error: untyped call" in
-  match Infer.sig_of_fid fn_state.module_state.infer fid with
+  match static_call_sig fn_state.module_state fid with
   | None -> failwith "internal error: no typed signature"
-  | Some (param_types, return_type) ->
+  | Some (param_types, return_type, symbol) ->
     let regs = List.rev (List.fold_left (fun acc a -> num fn_state a :: acc) [] args) in
     let argl = String.concat ", " (List.map2 (fun t r -> sprintf "%s %s" (llty t) r) param_types regs) in
     let r = reg fn_state in
     set_site fn_state l None None;
-    ins fn_state "%s = call %s %s(%s)" r (llty return_type) (fname fid) argl;
+    ins fn_state "%s = call %s %s(%s)" r (llty return_type) symbol argl;
     (r, return_type)
 
 and num_bin fn_state op a b line =
@@ -202,6 +273,355 @@ and num_bin fn_state op a b line =
       | _ -> ins fn_state "%s = call double @lr_mod_f(double %s, double %s)" r xd yd));
   r
 
+and relational_compare_slots fn_state op left_slot right_slot line left_desc right_desc =
+  let unique_id = fresh fn_state in
+  let integer_path = sprintf "Lcmpint%d" unique_id in
+  let float_check = sprintf "Lcmpfloatcheck%d" unique_id in
+  let float_path = sprintf "Lcmpfloat%d" unique_id in
+  let slow_path = sprintf "Lcmpslow%d" unique_id in
+  let join_path = sprintf "Lcmpjoin%d" unique_id in
+  let result_slot = alloca_raw fn_state "i1" in
+
+  (* The operands are already evaluated once. Only the comparison itself can
+     fall back, so the error site is set here rather than in each branch. *)
+  set_site fn_state line left_desc right_desc;
+
+  let left_tag = tag_of fn_state left_slot in
+  let right_tag = tag_of fn_state right_slot in
+  let left_is_integer = reg fn_state in
+  let right_is_integer = reg fn_state in
+  let both_integer = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 2" left_is_integer left_tag;
+  ins fn_state "%s = icmp eq i64 %s, 2" right_is_integer right_tag;
+  ins fn_state "%s = and i1 %s, %s" both_integer left_is_integer right_is_integer;
+  term fn_state "br i1 %s, label %%%s, label %%%s" both_integer integer_path float_check;
+
+  label fn_state integer_path;
+  let left_integer = i64_payload fn_state left_slot in
+  let right_integer = i64_payload fn_state right_slot in
+  let integer_result = reg fn_state in
+  let integer_predicate = if op = Lt then "slt" else "sle" in
+  ins fn_state "%s = icmp %s i64 %s, %s" integer_result integer_predicate left_integer right_integer;
+  ins fn_state "store i1 %s, ptr %s" integer_result result_slot;
+  term fn_state "br label %%%s" join_path;
+
+  label fn_state float_check;
+  let left_is_float = reg fn_state in
+  let right_is_float = reg fn_state in
+  let both_float = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 3" left_is_float left_tag;
+  ins fn_state "%s = icmp eq i64 %s, 3" right_is_float right_tag;
+  ins fn_state "%s = and i1 %s, %s" both_float left_is_float right_is_float;
+  term fn_state "br i1 %s, label %%%s, label %%%s" both_float float_path slow_path;
+
+  label fn_state float_path;
+  let left_float = dbl_payload fn_state left_slot in
+  let right_float = dbl_payload fn_state right_slot in
+  let float_result = reg fn_state in
+  let float_predicate = if op = Lt then "olt" else "ole" in
+  ins fn_state "%s = fcmp %s double %s, %s" float_result float_predicate left_float right_float;
+  ins fn_state "store i1 %s, ptr %s" float_result result_slot;
+  term fn_state "br label %%%s" join_path;
+
+  label fn_state slow_path;
+  let slow_value = new_slot fn_state in
+  ins fn_state "call void @%s(ptr %s, ptr %s, ptr %s)" (binop_fn op) slow_value left_slot right_slot;
+  let slow_result = truthy fn_state slow_value in
+  ins fn_state "store i1 %s, ptr %s" slow_result result_slot;
+  term fn_state "br label %%%s" join_path;
+
+  label fn_state join_path;
+  let final_result = reg fn_state in
+  ins fn_state "%s = load i1, ptr %s" final_result result_slot;
+  final_result
+
+and relational_compare_value fn_state op left_slot right_slot line left_desc right_desc =
+  let condition = relational_compare_slots fn_state op left_slot right_slot line left_desc right_desc in
+  let boolean_slot = new_slot fn_state in
+  let boolean_bits = reg fn_state in
+  ins fn_state "%s = zext i1 %s to i64" boolean_bits condition;
+  set_tagged fn_state boolean_slot 1 "i64" boolean_bits;
+  boolean_slot
+
+and numeric_payload_as_double fn_state value_slot tag =
+  let is_integer = reg fn_state in
+  let integer_bits = i64_payload fn_state value_slot in
+  let integer_double = reg fn_state in
+  let float_bits = dbl_payload fn_state value_slot in
+  let result = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 2" is_integer tag;
+  ins fn_state "%s = sitofp i64 %s to double" integer_double integer_bits;
+  ins fn_state "%s = select i1 %s, double %s, double %s" result is_integer integer_double float_bits;
+  result
+
+and plain_operand fn_state slot =
+  let tag = tag_of fn_state slot in
+  let is_int = reg fn_state in
+  let is_flt = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 2" is_int tag;
+  ins fn_state "%s = icmp eq i64 %s, 3" is_flt tag;
+  { slot; is_int; is_flt;
+    payload_i = (fun () -> i64_payload fn_state slot);
+    payload_d = (fun () -> numeric_payload_as_double fn_state slot tag);
+    known = None }
+
+and typed_global_operand fn_state name ty =
+  let slot = new_slot fn_state in
+  set_nil fn_state slot;
+  let out = new_i64_slot fn_state in
+  let key = key_const fn_state.module_state name in
+  let cache = global_cache fn_state.module_state key in
+  let expected = if ty = Infer.TInt then "2" else "3" in
+  let hit32 = reg fn_state in
+  ins fn_state "%s = call i32 @lr_getglobal_typed(ptr %s, ptr %s, ptr %s, i64 %s, ptr %s)"
+    hit32 slot key cache expected out;
+  let hit = reg fn_state in
+  ins fn_state "%s = icmp eq i32 %s, 1" hit hit32;
+  let cached_bits = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" cached_bits out;
+  let real_tag = tag_of fn_state slot in
+  let real_int = reg fn_state in
+  let real_flt = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 2" real_int real_tag;
+  ins fn_state "%s = icmp eq i64 %s, 3" real_flt real_tag;
+  let const_int = if ty = Infer.TInt then "true" else "false" in
+  let const_flt = if ty = Infer.TFlt then "true" else "false" in
+  let is_int = reg fn_state in
+  let is_flt = reg fn_state in
+  ins fn_state "%s = select i1 %s, i1 %s, i1 %s" is_int hit const_int real_int;
+  ins fn_state "%s = select i1 %s, i1 %s, i1 %s" is_flt hit const_flt real_flt;
+  let payload_i () =
+    let real = i64_payload fn_state slot in
+    let r = reg fn_state in
+    ins fn_state "%s = select i1 %s, i64 %s, i64 %s" r hit cached_bits real;
+    r
+  in
+  let payload_d () =
+    let cached = reg fn_state in
+    if ty = Infer.TInt then ins fn_state "%s = sitofp i64 %s to double" cached cached_bits
+    else ins fn_state "%s = bitcast i64 %s to double" cached cached_bits;
+    let real = numeric_payload_as_double fn_state slot real_tag in
+    let r = reg fn_state in
+    ins fn_state "%s = select i1 %s, double %s, double %s" r hit cached real;
+    r
+  in
+  { slot; is_int; is_flt; payload_i; payload_d; known = Some (hit, ty, cached_bits) }
+
+and scalar_operand fn_state ty bits =
+  let slot = box_typed fn_state ty bits in
+  let is_int = if ty = Infer.TInt then "true" else "false" in
+  let is_flt = if ty = Infer.TFlt then "true" else "false" in
+  { slot; is_int; is_flt;
+    payload_i = (fun () -> bits);
+    payload_d = (fun () -> to_double fn_state ty bits);
+    known = Some ("true", ty, bits) }
+
+and make_operand fn_state e =
+  match e with
+  | Var { res = RGlobal; name; _ } ->
+    (match typed_global_ty fn_state name with
+     | Some ty -> typed_global_operand fn_state name ty
+     | None -> plain_operand fn_state (expr fn_state e))
+  | Var { res = RLocal id; _ } when typed_local fn_state id ->
+    scalar_operand fn_state (local_ty fn_state id) (load_typed fn_state id)
+  | _ -> plain_operand fn_state (expr fn_state e)
+
+and guarded_arith fn_state op left right line left_desc right_desc =
+  let unique_id = fresh fn_state in
+  let integer_path = sprintf "Lazyint%d" unique_id in
+  let float_check = sprintf "Lazyfltchk%d" unique_id in
+  let fast_path = sprintf "Lazyfast%d" unique_id in
+  let generic_path = sprintf "Lazygeneric%d" unique_id in
+  let float_path = sprintf "Lazyflt%d" unique_id in
+  let slow_path = sprintf "Lazyslow%d" unique_id in
+  let join_path = sprintf "Lazyjoin%d" unique_id in
+  let result_slot = new_slot fn_state in
+  let has_integer_path = match op with Add | Sub | Mul | IDiv | Mod -> true | _ -> false in
+
+  (* When both operands are known integer scalars, the cache hit guard is the
+     only check needed; add/sub/mul cannot raise a Lua error, so the whole
+     guarded tag-check machinery is skipped on the common path. *)
+  (match left.known, right.known with
+   | Some (left_hit, Infer.TInt, left_bits), Some (right_hit, Infer.TInt, right_bits)
+     when not !Lexer.lua51 && (op = Add || op = Sub || op = Mul) ->
+     let ok = reg fn_state in
+     ins fn_state "%s = and i1 %s, %s" ok left_hit right_hit;
+     term fn_state "br i1 %s, label %%%s, label %%%s" ok fast_path generic_path;
+     label fn_state fast_path;
+     let fast_result = reg fn_state in
+     (match op with
+      | Add -> ins fn_state "%s = add i64 %s, %s" fast_result left_bits right_bits
+      | Sub -> ins fn_state "%s = sub i64 %s, %s" fast_result left_bits right_bits
+      | Mul -> ins fn_state "%s = mul i64 %s, %s" fast_result left_bits right_bits
+      | _ -> assert false);
+     set_tagged fn_state result_slot 2 "i64" fast_result;
+     term fn_state "br label %%%s" join_path;
+     label fn_state generic_path
+   | _ -> ());
+
+  (* Operands are evaluated once, in source order. Only the operation itself
+     can fall back, so the error site is set here rather than in each branch. *)
+  set_site fn_state line left_desc right_desc;
+
+  let left_numeric = reg fn_state in
+  let right_numeric = reg fn_state in
+  let both_integer = reg fn_state in
+  let both_numeric = reg fn_state in
+  ins fn_state "%s = or i1 %s, %s" left_numeric left.is_int left.is_flt;
+  ins fn_state "%s = or i1 %s, %s" right_numeric right.is_int right.is_flt;
+  ins fn_state "%s = and i1 %s, %s" both_integer left.is_int right.is_int;
+  ins fn_state "%s = and i1 %s, %s" both_numeric left_numeric right_numeric;
+
+  (* Lua 5.1 has no integer arithmetic, and division/power always produce
+     floats in both dialects. Those cases go straight through the float path. *)
+  if not !Lexer.lua51 && has_integer_path then begin
+    term fn_state "br i1 %s, label %%%s, label %%%s" both_integer integer_path float_check;
+    label fn_state integer_path;
+    let left_integer = left.payload_i () in
+    let right_integer = right.payload_i () in
+    let integer_result = reg fn_state in
+    (match op with
+     | Add -> ins fn_state "%s = add i64 %s, %s" integer_result left_integer right_integer
+     | Sub -> ins fn_state "%s = sub i64 %s, %s" integer_result left_integer right_integer
+     | Mul -> ins fn_state "%s = mul i64 %s, %s" integer_result left_integer right_integer
+     | IDiv -> ins fn_state "%s = call i64 @lr_idiv_i(i64 %s, i64 %s)" integer_result left_integer right_integer
+     | Mod -> ins fn_state "%s = call i64 @lr_mod_i(i64 %s, i64 %s)" integer_result left_integer right_integer
+     | _ -> assert false);
+    set_tagged fn_state result_slot 2 "i64" integer_result;
+    term fn_state "br label %%%s" join_path;
+    label fn_state float_check
+  end;
+  term fn_state "br i1 %s, label %%%s, label %%%s" both_numeric float_path slow_path;
+
+  label fn_state float_path;
+  let left_double = left.payload_d () in
+  let right_double = right.payload_d () in
+  let float_result = reg fn_state in
+  (match op with
+   | Add -> ins fn_state "%s = fadd double %s, %s" float_result left_double right_double
+   | Sub -> ins fn_state "%s = fsub double %s, %s" float_result left_double right_double
+   | Mul -> ins fn_state "%s = fmul double %s, %s" float_result left_double right_double
+   | Div -> ins fn_state "%s = fdiv double %s, %s" float_result left_double right_double
+   | Pow -> ins fn_state "%s = call double @llvm.pow.f64(double %s, double %s)" float_result left_double right_double
+   | IDiv ->
+     let quotient = reg fn_state in
+     ins fn_state "%s = fdiv double %s, %s" quotient left_double right_double;
+     ins fn_state "%s = call double @llvm.floor.f64(double %s)" float_result quotient
+   | Mod -> ins fn_state "%s = call double @lr_mod_f(double %s, double %s)" float_result left_double right_double
+   | _ -> assert false);
+  set_tagged fn_state result_slot 3 "double" float_result;
+  term fn_state "br label %%%s" join_path;
+
+  label fn_state slow_path;
+  ins fn_state "call void @%s(ptr %s, ptr %s, ptr %s)" (binop_fn op) result_slot left.slot right.slot;
+  term fn_state "br label %%%s" join_path;
+
+  label fn_state join_path;
+  result_slot
+
+and fast_field_slot fn_state fallback index field_key =
+  let argument = sprintf "%%a%d" index in
+  let destination = new_slot fn_state in
+  let unique_id = fresh fn_state in
+  let tab = sprintf "LfastTab%d" unique_id in
+  let body = sprintf "LfastBody%d" unique_id in
+  let join = sprintf "LfastJoin%d" unique_id in
+  match field_key with
+  | Fastcmp.IntegerKey value ->
+    let numeric_key = Int64.to_string value in
+    let found = sprintf "LfastFound%d" unique_id in
+    let table_pointer = plain_table_check fn_state argument tab body fallback in
+    label fn_state body;
+    let inside = array_in_range fn_state table_pointer numeric_key in
+    term fn_state "br i1 %s, label %%%s, label %%%s" inside found fallback;
+    label fn_state found;
+    let value_pointer = array_slot fn_state table_pointer numeric_key in
+    let loaded = reg fn_state in
+    ins fn_state "%s = load %%V, ptr %s" loaded value_pointer;
+    ins fn_state "store %%V %s, ptr %s" loaded destination;
+    term fn_state "br label %%%s" join;
+    label fn_state join;
+    destination
+  | Fastcmp.StringKey key ->
+    let key_value = key_const fn_state.module_state key in
+    let table_pointer = plain_table_check fn_state argument tab body fallback in
+    label fn_state body;
+    let node_size = reg fn_state in
+    ins fn_state "%s = load i64, ptr %s" node_size (offset_ptr fn_state table_pointer 32);
+    string_probe fn_state table_pointer node_size key_value ~found:join ~slow:fallback
+      (fun node ->
+        let loaded = reg fn_state in
+        ins fn_state "%s = load %%V, ptr %s" loaded (offset_ptr fn_state node 16);
+        ins fn_state "store %%V %s, ptr %s" loaded destination);
+    label fn_state join;
+    destination
+
+and fast_operand fn_state fallback = function
+  | Fastcmp.Parameter index -> sprintf "%%a%d" index
+  | Fastcmp.Field (index, field_key) -> fast_field_slot fn_state fallback index field_key
+
+and fast_comparison_body fn_state comparison =
+  let fallback = sprintf "LfastFallback%d" (fresh fn_state) in
+  let left_slot = fast_operand fn_state fallback (Fastcmp.left_operand comparison) in
+  let right_slot = fast_operand fn_state fallback (Fastcmp.right_operand comparison) in
+  let relation = Fastcmp.relation comparison in
+  let swapped = relation = Gt || relation = Ge in
+  let compare_left = if swapped then right_slot else left_slot in
+  let compare_right = if swapped then left_slot else right_slot in
+  let normalized = match relation with Gt -> Lt | Ge -> Le | other -> other in
+  let unique_id = fresh fn_state in
+  let integer_path = sprintf "LfastInteger%d" unique_id in
+  let float_check = sprintf "LfastFloatCheck%d" unique_id in
+  let float_path = sprintf "LfastFloat%d" unique_id in
+
+  (* A fast result is 1 for false and 2 for true. Zero asks the normal
+     closure to run, which restores metatables, mixed numbers, and errors. *)
+  let left_tag = tag_of fn_state compare_left in
+  let right_tag = tag_of fn_state compare_right in
+  let left_is_integer = reg fn_state in
+  let right_is_integer = reg fn_state in
+  let both_integer = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 2" left_is_integer left_tag;
+  ins fn_state "%s = icmp eq i64 %s, 2" right_is_integer right_tag;
+  ins fn_state "%s = and i1 %s, %s" both_integer left_is_integer right_is_integer;
+  term fn_state "br i1 %s, label %%%s, label %%%s" both_integer integer_path float_check;
+
+  label fn_state integer_path;
+  let left_integer = i64_payload fn_state compare_left in
+  let right_integer = i64_payload fn_state compare_right in
+  let integer_test = reg fn_state in
+  let integer_predicate = if normalized = Lt then "slt" else "sle" in
+  ins fn_state "%s = icmp %s i64 %s, %s" integer_test integer_predicate left_integer right_integer;
+  let integer_bits = reg fn_state in
+  let integer_result = reg fn_state in
+  ins fn_state "%s = zext i1 %s to i32" integer_bits integer_test;
+  ins fn_state "%s = add i32 %s, 1" integer_result integer_bits;
+  term fn_state "ret i32 %s" integer_result;
+
+  label fn_state float_check;
+  let left_is_float = reg fn_state in
+  let right_is_float = reg fn_state in
+  let both_float = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 3" left_is_float left_tag;
+  ins fn_state "%s = icmp eq i64 %s, 3" right_is_float right_tag;
+  ins fn_state "%s = and i1 %s, %s" both_float left_is_float right_is_float;
+  term fn_state "br i1 %s, label %%%s, label %%%s" both_float float_path fallback;
+
+  label fn_state float_path;
+  let left_float = dbl_payload fn_state compare_left in
+  let right_float = dbl_payload fn_state compare_right in
+  let float_test = reg fn_state in
+  let float_predicate = if normalized = Lt then "olt" else "ole" in
+  ins fn_state "%s = fcmp %s double %s, %s" float_test float_predicate left_float right_float;
+  let float_bits = reg fn_state in
+  let float_result = reg fn_state in
+  ins fn_state "%s = zext i1 %s to i32" float_bits float_test;
+  ins fn_state "%s = add i32 %s, 1" float_result float_bits;
+  term fn_state "ret i32 %s" float_result;
+
+  label fn_state fallback;
+  term fn_state "ret i32 0"
+
 and cond fn_state e : string =
   match e with
   | True -> "true"
@@ -223,6 +643,17 @@ and cond fn_state e : string =
       ins fn_state "%s = fcmp %s double %s, %s" r c x y
     end;
     r
+  | Bin ((Lt | Le | Gt | Ge) as op, a, b, line)
+    when table_access_expr a <> None || table_access_expr b <> None ->
+    (* Keep Lua's left-to-right evaluation order even when the operator needs
+       its operands swapped for the numeric fast path. *)
+    let evaluated_left = expr fn_state a in
+    let evaluated_right = expr fn_state b in
+    let swapped = op = Gt || op = Ge in
+    let compare_left = if swapped then evaluated_right else evaluated_left in
+    let compare_right = if swapped then evaluated_left else evaluated_right in
+    let normalized_op = match op with Gt -> Lt | Ge -> Le | other -> other in
+    relational_compare_slots fn_state normalized_op compare_left compare_right line (describe a) (describe b)
   | _ -> truthy fn_state (expr fn_state e)
 
 (* ---- calls ---- *)
@@ -254,12 +685,36 @@ and call_with fn_state callee first args line desc =
        n callee arr k multi_result.extra multi_result.count);
   n
 
+and fill_scalar_args fn_state args =
+  let count = List.length args in
+  let arr = alloc_array fn_state count in
+  List.iteri
+    (fun index arg ->
+       let destination = elem fn_state arr index in
+       box_typed_into fn_state destination (ty_of fn_state arg) (num fn_state arg))
+    args;
+  (arr, count)
+
+(* Eligible field calls read the callee once, then write already-proven numeric
+   arguments straight into the native argument array. The canonical lr_call
+   still handles function values, __call, errors, and multiple returns. *)
+and typed_field_call fn_state obj key field_line args call_line =
+  let obj_slot = expr fn_state obj in
+  let key_slot = expr fn_state (Str key) in
+  let callee = string_index_slot fn_state obj_slot key_slot field_line (describe obj) in
+  let arr, count = fill_scalar_args fn_state args in
+  set_site fn_state call_line (Some (sprintf "field '%s'" key)) None;
+  let result_count = reg fn_state in
+  ins fn_state "%s = call i32 @lr_call(ptr %s, ptr %s, i32 %d)" result_count callee arr count;
+  result_count
+
 and typed_static_call fn_state e =
   match e with
   | Call (f, args, l)
     when (match static_fid fn_state f with
-          | Some fid -> Infer.sig_of_fid fn_state.module_state.infer fid <> None
-          | None -> false) ->
+          | Some fid -> static_call_sig fn_state.module_state fid <> None
+          | None -> false)
+         && List.for_all (numeric fn_state) args ->
     Some (typed_call fn_state f args l)
   | _ -> None
 
@@ -274,13 +729,18 @@ and call_raw fn_state e =
   | None ->
     (match e with
      | Call (f, args, l) ->
-       (match static_fid fn_state f with
-        | Some fid when snd (split_multi args) = None ->
-          let arr, k = fill_args fn_state None args in
-          let n = reg fn_state in
-          ins fn_state "%s = call i32 %s(ptr %s, ptr %s, i32 %d)" n (fname fid) (func_closure fn_state fid) arr k;
-          n
-        | _ -> let callee = expr fn_state f in call_with fn_state callee None args l (describe f))
+        (match field_call_shape e with
+         | Some (obj, key, field_line, fixed, call_line)
+           when snd (split_multi fixed) = None && List.for_all (numeric fn_state) fixed ->
+           typed_field_call fn_state obj key field_line fixed call_line
+         | _ ->
+           (match static_fid fn_state f with
+            | Some fid when snd (split_multi args) = None ->
+              let arr, k = fill_args fn_state None args in
+              let n = reg fn_state in
+              ins fn_state "%s = call i32 %s(ptr %s, ptr %s, i32 %d)" n (fname fid) (func_closure fn_state fid) arr k;
+              n
+            | _ -> let callee = expr fn_state f in call_with fn_state callee None args l (describe f)))
      | MethCall (o, name, args, l) ->
        let obj = expr fn_state o in
        let callee = new_slot fn_state in
@@ -343,6 +803,17 @@ and table_ctor fn_state fields =
 
 (* ---- guarded table access ---- *)
 
+(* A raw fast path may only touch a table with no metatable. Keep the offset in
+   one place; Table.meta is the last field at byte 56. *)
+and table_has_no_meta fn_state tp =
+  let mp = reg fn_state in
+  ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 56" mp tp;
+  let meta = reg fn_state in
+  ins fn_state "%s = load ptr, ptr %s" meta mp;
+  let nometa = reg fn_state in
+  ins fn_state "%s = icmp eq ptr %s, null" nometa meta;
+  nometa
+
 and plain_table_check fn_state objv tab body slow =
   let otag = tag_of fn_state objv in
   let istable = reg fn_state in
@@ -350,12 +821,7 @@ and plain_table_check fn_state objv tab body slow =
   term fn_state "br i1 %s, label %%%s, label %%%s" istable tab slow;
   label fn_state tab;
   let tp = ptr_payload fn_state objv in
-  let mp = reg fn_state in
-  ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 56" mp tp;
-  let meta = reg fn_state in
-  ins fn_state "%s = load ptr, ptr %s" meta mp;
-  let nometa = reg fn_state in
-  ins fn_state "%s = icmp eq ptr %s, null" nometa meta;
+  let nometa = table_has_no_meta fn_state tp in
   term fn_state "br i1 %s, label %%%s, label %%%s" nometa body slow;
   tp
 
@@ -417,94 +883,154 @@ and table_set_i fn_state obj k v =
   term fn_state "br label %%%s" join;
   label fn_state join
 
-and table_get_str fn_state obj key dst =
+(* One guarded string-key probe. The current block must be the body of a
+   plain_table_check and nsize must already be loaded there. The probe inspects
+   the same hash slot as table_findstr. Pointer identity is a fast hit; a
+   different LStr with the same hash, length, and bytes is a hit as well, which
+   covers baked keys and equal-content dynamic strings. Any other node or an
+   empty slot branches to `slow` so the caller invokes the canonical helper.
+   On a hit, on_hit runs in its own block and control joins `found`. *)
+and string_probe fn_state tp nsize key ~found ~slow on_hit =
   let n = fresh fn_state in
-  let tab = sprintf "Lgstab%d" n and body = sprintf "Lgsbody%d" n
-  and probe = sprintf "Lgsprobe%d" n and cmp = sprintf "LGscmp%d" n
-  and found = sprintf "Lgsfound%d" n and slow = sprintf "Lgsslow%d" n and join = sprintf "Lgsjoin%d" n in
-  let tp = plain_table_check fn_state obj tab body slow in
-  label fn_state body;
-  let node = reg fn_state in
-  let lhash = reg fn_state in
-  let nsize = reg fn_state in
-  ins fn_state "%s = load i64, ptr %s" nsize (offset_ptr fn_state tp 32);
+  let probe = sprintf "Lsp%d" n and strkey = sprintf "Lspkey%d" n
+  and content = sprintf "Lspcontent%d" n and hashcheck = sprintf "Lsphash%d" n
+  and lengthcheck = sprintf "Lsplen%d" n and hit = sprintf "Lsphit%d" n in
   let nonzero = reg fn_state in
   ins fn_state "%s = icmp ne i64 %s, 0" nonzero nsize;
   term fn_state "br i1 %s, label %%%s, label %%%s" nonzero probe slow;
   label fn_state probe;
-  let hn = reg fn_state and hk = reg fn_state and mask = reg fn_state and ix = reg fn_state
+  let node = reg fn_state in
+  let hk = reg fn_state and mask = reg fn_state and ix = reg fn_state
   and scaled = reg fn_state and nodes = reg fn_state in
-  ins fn_state "%s = load i64, ptr %s" hn (offset_ptr fn_state tp 32);
   ins fn_state "%s = load ptr, ptr %s" nodes (offset_ptr fn_state tp 24);
-  let lstr = ptr_payload fn_state key in
-  ins fn_state "%s = load i64, ptr %s" hk (offset_ptr fn_state lstr 8);
-  ins fn_state "%s = sub i64 %s, 1" mask hn;
+  let probe_key = ptr_payload fn_state key in
+  ins fn_state "%s = load i64, ptr %s" hk (offset_ptr fn_state probe_key 8);
+  ins fn_state "%s = sub i64 %s, 1" mask nsize;
   ins fn_state "%s = and i64 %s, %s" ix hk mask;
   ins fn_state "%s = mul i64 %s, 32" scaled ix;
   ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 %s" node nodes scaled;
   let kt = tag_of_node fn_state node in
   let isstr = reg fn_state in
   ins fn_state "%s = icmp eq i64 %s, 4" isstr kt;
-  term fn_state "br i1 %s, label %%%s, label %%%s" isstr cmp slow;
-  label fn_state cmp;
-  let kp = reg fn_state in
-  ins fn_state "%s = load ptr, ptr %s" kp (offset_ptr fn_state node 8);
-  let same = reg fn_state in
-  ins fn_state "%s = icmp eq ptr %s, %s" same kp lstr;
-  term fn_state "br i1 %s, label %%%s, label %%%s" same found slow;
-  label fn_state found;
-  let v = reg fn_state in
-  ins fn_state "%s = load %%V, ptr %s" v (offset_ptr fn_state node 16);
-  ins fn_state "store %%V %s, ptr %s" v dst;
-  term fn_state "br label %%%s" join;
-  label fn_state slow;
-  ins fn_state "call void @lr_getfield(ptr %s, ptr %s, ptr %s)" dst obj key;
-  term fn_state "br label %%%s" join;
-  label fn_state join
+  term fn_state "br i1 %s, label %%%s, label %%%s" isstr strkey slow;
 
-and table_set_str fn_state obj key v =
-  let n = fresh fn_state in
-  let tab = sprintf "Lsstab%d" n and body = sprintf "Lssbody%d" n
-  and probe = sprintf "Lssprobe%d" n and cmp = sprintf "LSscmp%d" n
-  and found = sprintf "Lssfound%d" n and slow = sprintf "Lssslow%d" n and join = sprintf "Lssjoin%d" n in
-  let tp = plain_table_check fn_state obj tab body slow in
-  label fn_state body;
-  let node = reg fn_state in
-  let nsize = reg fn_state in
-  ins fn_state "%s = load i64, ptr %s" nsize (offset_ptr fn_state tp 32);
-  let nonzero = reg fn_state in
-  ins fn_state "%s = icmp ne i64 %s, 0" nonzero nsize;
-  term fn_state "br i1 %s, label %%%s, label %%%s" nonzero probe slow;
-  label fn_state probe;
-  let hn = reg fn_state and hk = reg fn_state and mask = reg fn_state and ix = reg fn_state
-  and scaled = reg fn_state and nodes = reg fn_state in
-  ins fn_state "%s = load i64, ptr %s" hn (offset_ptr fn_state tp 32);
-  ins fn_state "%s = load ptr, ptr %s" nodes (offset_ptr fn_state tp 24);
-  let lstr = ptr_payload fn_state key in
-  ins fn_state "%s = load i64, ptr %s" hk (offset_ptr fn_state lstr 8);
-  ins fn_state "%s = sub i64 %s, 1" mask hn;
-  ins fn_state "%s = and i64 %s, %s" ix hk mask;
-  ins fn_state "%s = mul i64 %s, 32" scaled ix;
-  ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 %s" node nodes scaled;
-  let kt = tag_of_node fn_state node in
-  let isstr = reg fn_state in
-  ins fn_state "%s = icmp eq i64 %s, 4" isstr kt;
-  term fn_state "br i1 %s, label %%%s, label %%%s" isstr cmp slow;
-  label fn_state cmp;
-  let kp = reg fn_state in
-  ins fn_state "%s = load ptr, ptr %s" kp (offset_ptr fn_state node 8);
+  (* The node key is known to be a string here, so its LStr fields are safe
+     to read. Keep every miss on the existing canonical fallback path. *)
+  label fn_state strkey;
+  let node_key = reg fn_state in
+  ins fn_state "%s = load ptr, ptr %s" node_key (offset_ptr fn_state node 8);
   let same = reg fn_state in
-  ins fn_state "%s = icmp eq ptr %s, %s" same kp lstr;
-  term fn_state "br i1 %s, label %%%s, label %%%s" same found slow;
-  label fn_state found;
-  let tmp = reg fn_state in
-  ins fn_state "%s = load %%V, ptr %s" tmp v;
-  ins fn_state "store %%V %s, ptr %s" tmp (offset_ptr fn_state node 16);
-  term fn_state "br label %%%s" join;
-  label fn_state slow;
-  ins fn_state "call void @lr_setfield(ptr %s, ptr %s, ptr %s)" obj key v;
-  term fn_state "br label %%%s" join;
-  label fn_state join
+  ins fn_state "%s = icmp eq ptr %s, %s" same node_key probe_key;
+  term fn_state "br i1 %s, label %%%s, label %%%s" same hit content;
+
+  label fn_state content;
+  let node_hash = reg fn_state and probe_hash = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" node_hash (offset_ptr fn_state node_key 8);
+  ins fn_state "%s = load i64, ptr %s" probe_hash (offset_ptr fn_state probe_key 8);
+  let same_hash = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, %s" same_hash node_hash probe_hash;
+  term fn_state "br i1 %s, label %%%s, label %%%s" same_hash hashcheck slow;
+
+  label fn_state hashcheck;
+  let node_len = reg fn_state and probe_len = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" node_len node_key;
+  ins fn_state "%s = load i64, ptr %s" probe_len probe_key;
+  let same_len = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, %s" same_len node_len probe_len;
+  term fn_state "br i1 %s, label %%%s, label %%%s" same_len lengthcheck slow;
+
+  label fn_state lengthcheck;
+  let node_data = offset_ptr fn_state node_key 16 in
+  let probe_data = offset_ptr fn_state probe_key 16 in
+  let cmp = reg fn_state in
+  ins fn_state "%s = call i32 @memcmp(ptr %s, ptr %s, i64 %s)"
+    cmp node_data probe_data node_len;
+  let same_bytes = reg fn_state in
+  ins fn_state "%s = icmp eq i32 %s, 0" same_bytes cmp;
+  term fn_state "br i1 %s, label %%%s, label %%%s" same_bytes hit slow;
+
+  label fn_state hit;
+  on_hit node;
+  term fn_state "br label %%%s" found
+
+(* Guarded string field access with the usual metatable-safe fallback. The
+   line id is a deterministic profile key. A training build counts probe hits
+   and fallbacks; an advisor build may skip the inline probe at a site whose
+   profile shows it essentially never hits. Skipping only removes an optional
+   shortcut: the canonical runtime helper still handles every table, key, and
+   metatable exactly as before. *)
+and guarded_string_access fn_state obj key line on_hit fallback_call =
+  let profile = fn_state.module_state.profile_path <> "" in
+  if skip_string_probe fn_state.module_state line then begin
+    fallback_call ()
+  end else begin
+    let n = fresh fn_state in
+    let tab = sprintf "Lftab%d" n and body = sprintf "Lfbody%d" n
+    and slow = sprintf "Lfslow%d" n and join = sprintf "Lfjoin%d" n in
+    let tp = plain_table_check fn_state obj tab body slow in
+    label fn_state body;
+    let nsize = reg fn_state in
+    ins fn_state "%s = load i64, ptr %s" nsize (offset_ptr fn_state tp 32);
+    string_probe fn_state tp nsize key ~found:join ~slow
+      (fun node ->
+         if profile then profile_event fn_state line 0;
+         on_hit node);
+    label fn_state slow;
+    if profile then profile_event fn_state line 1;
+    fallback_call ();
+    term fn_state "br label %%%s" join;
+    label fn_state join
+  end
+
+and table_get_str fn_state obj key line dst =
+  guarded_string_access fn_state obj key line
+    (fun node ->
+      let v = reg fn_state in
+      ins fn_state "%s = load %%V, ptr %s" v (offset_ptr fn_state node 16);
+      ins fn_state "store %%V %s, ptr %s" v dst)
+    (fun () -> ins fn_state "call void @lr_index(ptr %s, ptr %s, ptr %s)" dst obj key)
+
+(* One shared field read keeps the error site, the profile key, and the
+   metatable-safe fallback identical for ordinary indexing and field calls. *)
+and string_index_slot fn_state obj key line desc =
+  let result = new_slot fn_state in
+  set_site fn_state line desc None;
+  table_get_str fn_state obj key line result;
+  result
+
+and table_set_str fn_state obj key line v =
+  guarded_string_access fn_state obj key line
+    (fun node ->
+      let tmp = reg fn_state in
+      ins fn_state "%s = load %%V, ptr %s" tmp v;
+      ins fn_state "store %%V %s, ptr %s" tmp (offset_ptr fn_state node 16))
+    (fun () -> ins fn_state "call void @lr_setindex(ptr %s, ptr %s, ptr %s)" obj key v)
+
+(* A key that is only known at run time gets the same guarded probe as a
+   literal field. Check the key tag before reading any raw pointer; non-string
+   keys, metatables, and probe misses use the canonical runtime helper. *)
+and guarded_runtime_string_access fn_state obj key line on_hit fallback_call =
+  if skip_string_probe fn_state.module_state line then fallback_call ()
+  else begin
+    let n = fresh fn_state in
+    let keycheck = sprintf "Lrvkey%d" n and tablecheck = sprintf "Lrvtab%d" n
+    and entries = sprintf "Lrvnodes%d" n and slow = sprintf "Lrvslow%d" n
+    and join = sprintf "Lrvjoin%d" n in
+    let kt = tag_of fn_state key in
+    let isstr = reg fn_state in
+    ins fn_state "%s = icmp eq i64 %s, 4" isstr kt;
+    term fn_state "br i1 %s, label %%%s, label %%%s" isstr keycheck slow;
+    label fn_state keycheck;
+    let tp = plain_table_check fn_state obj tablecheck entries slow in
+    label fn_state entries;
+    let nsize = reg fn_state in
+    ins fn_state "%s = load i64, ptr %s" nsize (offset_ptr fn_state tp 32);
+    string_probe fn_state tp nsize key ~found:join ~slow on_hit;
+    label fn_state slow;
+    fallback_call ();
+    term fn_state "br label %%%s" join;
+    label fn_state join
+  end
 
 (* ---- guarded numeric accumulation ---- *)
 
@@ -575,9 +1101,8 @@ and accum_assign fn_state id op a b line =
     and strcheck = sprintf "Laks%d" n and intkey = sprintf "Laki%d" n
     and strkey = sprintf "Lakstr%d" n and inttab = sprintf "Lakit%d" n
     and intbody = sprintf "Lakib%d" n and strtab = sprintf "Lakst%d" n
-    and strbody = sprintf "Laksb%d" n and strprobe = sprintf "Laksp%d" n
-    and strcmp = sprintf "Laksc%d" n and foundint = sprintf "Lakfi%d" n
-    and foundstr = sprintf "Lakfs%d" n and found = sprintf "Lakf%d" n
+    and strbody = sprintf "Laksb%d" n and foundint = sprintf "Lakfi%d" n
+    and found = sprintf "Lakf%d" n
     and valint = sprintf "Lakvi%d" n and valfltcheck = sprintf "Lakvfc%d" n
     and valflt = sprintf "Lakvf%d" n and combine = sprintf "Lakcomb%d" n
     and slow = sprintf "Lakslow%d" n and join = sprintf "Lakjoin%d" n in
@@ -634,34 +1159,11 @@ and accum_assign fn_state id op a b line =
     label fn_state strbody;
     let nsize = reg fn_state in
     ins fn_state "%s = load i64, ptr %s" nsize (offset_ptr fn_state tp 32);
-    let nonzero = reg fn_state in
-    ins fn_state "%s = icmp ne i64 %s, 0" nonzero nsize;
-    term fn_state "br i1 %s, label %%%s, label %%%s" nonzero strprobe slow;
-    label fn_state strprobe;
-    let nodes = reg fn_state and hk = reg fn_state and mask = reg fn_state
-    and ix = reg fn_state and scaled = reg fn_state and node = reg fn_state in
-    ins fn_state "%s = load ptr, ptr %s" nodes (offset_ptr fn_state tp 24);
-    let lstr = ptr_payload fn_state keyv in
-    ins fn_state "%s = load i64, ptr %s" hk (offset_ptr fn_state lstr 8);
-    ins fn_state "%s = sub i64 %s, 1" mask nsize;
-    ins fn_state "%s = and i64 %s, %s" ix hk mask;
-    ins fn_state "%s = mul i64 %s, 32" scaled ix;
-    ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 %s" node nodes scaled;
-    let kt = tag_of_node fn_state node in
-    let isstr = reg fn_state in
-    ins fn_state "%s = icmp eq i64 %s, 4" isstr kt;
-    term fn_state "br i1 %s, label %%%s, label %%%s" isstr strcmp slow;
-    label fn_state strcmp;
-    let kp = reg fn_state in
-    ins fn_state "%s = load ptr, ptr %s" kp (offset_ptr fn_state node 8);
-    let same = reg fn_state in
-    ins fn_state "%s = icmp eq ptr %s, %s" same kp lstr;
-    term fn_state "br i1 %s, label %%%s, label %%%s" same foundstr slow;
-    label fn_state foundstr;
-    let v = reg fn_state in
-    ins fn_state "%s = load %%V, ptr %s" v (offset_ptr fn_state node 16);
-    ins fn_state "store %%V %s, ptr %s" v slotv;
-    term fn_state "br label %%%s" found;
+    string_probe fn_state tp nsize keyv ~found ~slow
+      (fun node ->
+        let v = reg fn_state in
+        ins fn_state "%s = load %%V, ptr %s" v (offset_ptr fn_state node 16);
+        ins fn_state "store %%V %s, ptr %s" v slotv);
     label fn_state found;
     let vt = tag_of fn_state slotv in
     let isintv = reg fn_state in
@@ -762,10 +1264,15 @@ let store_lvalue fn_state lv v =
   match lv with
   | LIndex (o, k, l, d) ->
     set_site fn_state l d None;
-    ins fn_state "call void @lr_setindex(ptr %s, ptr %s, ptr %s)" o k v
+    guarded_runtime_string_access fn_state o k l
+      (fun node ->
+        let tmp = reg fn_state in
+        ins fn_state "%s = load %%V, ptr %s" tmp v;
+        ins fn_state "store %%V %s, ptr %s" tmp (offset_ptr fn_state node 16))
+      (fun () -> ins fn_state "call void @lr_setindex(ptr %s, ptr %s, ptr %s)" o k v)
   | LField (o, k, l, d) ->
     set_site fn_state l d None;
-    table_set_str fn_state o k v
+    table_set_str fn_state o k l v
   | LNum (o, k, ty, l, d) ->
     set_site fn_state l d None;
     if ty = Infer.TInt then table_set_i fn_state o k v
@@ -773,7 +1280,7 @@ let store_lvalue fn_state lv v =
   | LVar r ->
     (match r.res with
      | RLocal id -> assign_local_value fn_state id v
-     | RUpval i -> copy fn_state (upval_ptr fn_state i) v
+     | RUpval (index, _) -> copy fn_state (upval_ptr fn_state index) v
      | RGlobal ->
        let key = key_const fn_state.module_state r.name in
        ins fn_state "call void @lr_setglobal_c(ptr %s, ptr %s, ptr %s)" key v (global_cache fn_state.module_state key)
@@ -792,8 +1299,15 @@ let ret_array fn_state arr k last =
 
 let rec stmt fn_state = function
   | Local (decls, exprs, _) -> local_stmt fn_state decls exprs
-  | Assign ([ Var { res = RLocal id; _ } ], [ e ], _) when typed_local fn_state id ->
+  | Assign ([ Var { res = RLocal id; _ } ], [ e ], _)
+    when typed_local fn_state id && not (contains_global e) ->
     store_typed fn_state id (num fn_state e)
+  | Assign ([ Var { res = RLocal id; _ } ], [ e ], _)
+    when guarded_local fn_state id && numeric fn_state e ->
+    store_box_typed fn_state id (num fn_state e)
+  | Assign ([ Var { res = RUpval (index, id); _ } ], [ e ], _)
+    when guarded_local fn_state id && numeric fn_state e ->
+    store_box_typed_ptr fn_state (upval_ptr fn_state index) (local_ty fn_state id) (num fn_state e)
   | Assign ([ Var ({ res = RLocal id; _ } as v) ], [ (Bin (op, a, b, l) as e) ], _)
     when not (typed_local fn_state id) ->
     if not (accum_assign fn_state id op a b l) then
@@ -835,6 +1349,8 @@ and local_stmt fn_state decls exprs =
     List.iter2
       (fun (d : decl) e ->
          if typed_local fn_state d.did then store_typed fn_state d.did (num fn_state e)
+         else if guarded_local fn_state d.did then
+           init_box_typed fn_state d.did (local_ty fn_state d.did) (num fn_state e)
          else begin
            let v = expr fn_state e in
            copy fn_state (new_local fn_state d.did) v
@@ -1018,12 +1534,7 @@ and len_for fn_state d start obj step b line =
     term fn_state "br i1 %s, label %%%s, label %%%s" allok tab slow;
     label fn_state tab;
     let tp = ptr_payload fn_state objv in
-    let mp = reg fn_state in
-    ins fn_state "%s = getelementptr inbounds i8, ptr %s, i64 56" mp tp;
-    let meta = reg fn_state in
-    ins fn_state "%s = load ptr, ptr %s" meta mp;
-    let nometa = reg fn_state in
-    ins fn_state "%s = icmp eq ptr %s, null" nometa meta;
+    let nometa = table_has_no_meta fn_state tp in
     term fn_state "br i1 %s, label %%%s, label %%%s" nometa fast slow;
     label fn_state fast;
     let s0 = if lty = Infer.TInt then i64_payload fn_state startv else dbl_payload fn_state startv in

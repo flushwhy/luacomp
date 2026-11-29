@@ -1,0 +1,14 @@
+nil read	true
+nil write	false
+table key	true
+nan key	true
+equal read	10	10
+equal write	11
+binary key	7
+numeric keys	float	float	string
+bucket collisions	true	1001	1256
+meta read	1	42
+meta write	5	nil	absent:6
+order	3	table,key
+multi return	8
+varargs	8

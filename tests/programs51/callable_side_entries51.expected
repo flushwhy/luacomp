@@ -1,0 +1,7 @@
+error	false	true
+direct	5	12
+through-value	13
+callback	30	12
+stored	10	25
+unary	-9	-9
+coerce	5	9

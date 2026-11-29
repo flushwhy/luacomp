@@ -13,7 +13,8 @@ for f in tests/programs/*.lua tests/programs51/*.lua; do
   fi
   exe="$tmp/$name"; [ -f "$exe.exe" ] && exe="$exe.exe"
   "$exe" 2>&1 | tr -d '\r' > "$tmp/actual.txt"
-  if diff "${f%.lua}.expected" "$tmp/actual.txt" > "$tmp/diff.txt"; then
+  tr -d '\r' < "${f%.lua}.expected" > "$tmp/expected.txt"
+  if diff "$tmp/expected.txt" "$tmp/actual.txt" > "$tmp/diff.txt"; then
     echo "ok    $name"; pass=$((pass+1))
   else
     echo "FAIL  $name"; cat "$tmp/diff.txt"; fail=$((fail+1))
@@ -36,6 +37,42 @@ if [ -z "$SKIP_LOVE" ] && [ -f tests/audio/main.lua ]; then
     echo "FAIL  love: audio"; cat "$tmp/audio.txt" 2>/dev/null; fail=$((fail+1))
   fi
 fi
+# Spaceforge asset regression. The build script must stage PNGs under
+# examples/bin/spaceforge/assets, and the loader must find them when the
+# executable is started from examples/bin or from the repository root.
+if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
+  example_bin="$(pwd)/examples/bin"
+  staged="$example_bin/spaceforge/assets"
+  rm -rf "$staged" "$example_bin/assets"
+  if ! examples/build.sh > "$tmp/examples-build.txt" 2>&1; then
+    echo "FAIL  examples build"
+    cat "$tmp/examples-build.txt"
+    fail=$((fail+1))
+  elif [ ! -f "$staged/backdrop.png" ]; then
+    echo "FAIL  spaceforge asset staging"
+    fail=$((fail+1))
+  else
+    exe="$example_bin/spaceforge"
+    [ -f "$exe.exe" ] && exe="$exe.exe"
+    root_dir="$(pwd)"
+    for entry in "examples/bin:$example_bin" "repo root:$root_dir"; do
+      label=${entry%%:*}
+      dir=${entry#*:}
+      (cd "$dir" && unset LOVE_INPUT LOVE_SHOT LOVE_SHOT_AT LOVE_HEADLESS && \
+        LOVE_FRAMES=3 "$exe" > "$tmp/spaceforge.txt" 2>&1)
+      code=$?
+      if [ "$code" -eq 0 ] && ! grep -q 'Could not find' "$tmp/spaceforge.txt"; then
+        echo "ok    spaceforge assets from $label"
+        pass=$((pass+1))
+      else
+        echo "FAIL  spaceforge assets from $label (exit $code)"
+        cat "$tmp/spaceforge.txt"
+        fail=$((fail+1))
+      fi
+    done
+  fi
+fi
+
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

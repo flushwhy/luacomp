@@ -40,6 +40,14 @@ foreach ($name in $targets) {
   Write-Host "building $name"
   & $luacomp @cmdArgs
   if ($LASTEXITCODE -ne 0) { Write-Host "FAILED  $name"; $failed = 1; break }
+
+  # Stage runtime assets beside the executable so examples/bin is runnable.
+  $sourceAssets = Join-Path (Join-Path $examples $name) "assets"
+  if (Test-Path $sourceAssets) {
+    $targetAssets = Join-Path (Join-Path $out $name) "assets"
+    New-Item -ItemType Directory -Force $targetAssets | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $sourceAssets "*") $targetAssets
+  }
 }
 if ($failed -eq 0) { Write-Host "examples built into $out" }
 exit $failed

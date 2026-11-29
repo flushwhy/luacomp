@@ -42,6 +42,8 @@ static Node *find_node(Table *t, const Value *k) {
 
 Node *table_findnode(Table *t, const Value *k) { return find_node(t, k); }
 
+/* String keys already carry their hash, so skip hash_key's tag switch. Used by
+   the canonical index helpers when a guarded field probe misses. */
 Node *table_findstr(Table *t, LStr *s) {
   if (!t->nsize) return NULL;
   uint64_t mask = (uint64_t)t->nsize - 1;
@@ -50,7 +52,8 @@ Node *table_findstr(Table *t, LStr *s) {
     if (n->key.tag == T_NIL) return NULL;
     if (n->key.tag == T_STR) {
       LStr *k = n->key.v.s;
-      if (k == s || (k->hash == s->hash && k->len == s->len && memcmp(k->data, s->data, (size_t)s->len) == 0)) return n;
+      if (k == s || (k->hash == s->hash && k->len == s->len &&
+                     memcmp(k->data, s->data, (size_t)s->len) == 0)) return n;
     }
   }
 }

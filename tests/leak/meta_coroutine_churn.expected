@@ -1,0 +1,8 @@
+CHECKPOINT meta_coroutine_churn warmup kb=<n>
+CHECKPOINT meta_coroutine_churn seg1 kb=<n>
+CHECKPOINT meta_coroutine_churn seg2 kb=<n>
+CHECKPOINT meta_coroutine_churn seg3 kb=<n>
+CHECKPOINT meta_coroutine_churn seg4 kb=<n>
+CHECKPOINT meta_coroutine_churn seg5 kb=<n>
+CHECKPOINT meta_coroutine_churn final kb=<n>
+SUM 72601900000

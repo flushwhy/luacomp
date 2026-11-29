@@ -2,7 +2,11 @@ local sprites = {}
 
 local function load_image(name)
   local g = love.graphics
-  local paths = { "assets/" .. name, "examples/spaceforge/assets/" .. name }
+  local paths = {
+    "assets/" .. name,
+    "spaceforge/assets/" .. name,
+    "examples/spaceforge/assets/" .. name
+  }
   for _, path in ipairs(paths) do
     if love.filesystem.exists(path) then return g.newImage(path) end
   end

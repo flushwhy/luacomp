@@ -1,0 +1,15 @@
+{
+  "schema": "luacomp.memory-advisor.evidence/v1",
+  "workload": "__WORKLOAD__",
+  "generated_at": "__GENERATED_AT__",
+  "ir_digest": "__IR_DIGEST__",
+  "run": {
+    "status": "completed",
+    "exit_code": 0,
+    "truncated": false
+  },
+  "summary": {
+    "custom": { "status": "clean", "findings": [] },
+    "asan": { "status": "clean", "findings": [] }
+  }
+}

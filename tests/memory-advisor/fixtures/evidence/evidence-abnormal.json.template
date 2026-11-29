@@ -1,0 +1,19 @@
+{
+  "schema": "luacomp.memory-advisor.evidence/v1",
+  "workload": "__WORKLOAD__",
+  "generated_at": "__GENERATED_AT__",
+  "ir_digest": "__IR_DIGEST__",
+  "run": {
+    "status": "aborted",
+    "exit_code": 1,
+    "truncated": true,
+    "signal": "SIGABRT"
+  },
+  "summary": {
+    "asan": { "status": "clean", "findings": [] },
+    "ubsan": { "status": "unavailable", "findings": [] },
+    "lsan": { "status": "unavailable", "findings": [] },
+    "valgrind": { "status": "unavailable", "findings": [] },
+    "growth_check": { "status": "unavailable", "findings": [] }
+  }
+}

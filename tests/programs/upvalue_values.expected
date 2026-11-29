@@ -1,0 +1,9 @@
+tick	1	2	2
+range	72
+shared	15.5	15.5
+nested	2	4	4
+boxed-param	6
+boxed-return	3
+call	4
+promoted	7
+loop	15
