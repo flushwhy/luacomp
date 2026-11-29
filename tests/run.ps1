@@ -52,6 +52,32 @@ if (-not $examplesBuilt) {
   }
 }
 
+# Endless bullet-hell self-check. Covers deterministic rounds, high-round
+# bounds, and restart memory stability in the compiled example.
+if ($examplesBuilt) {
+  $bulletExe = Join-Path $exampleBin "bullethell.exe"
+  if (-not (Test-Path $bulletExe)) { $bulletExe = Join-Path $exampleBin "bullethell" }
+  if (-not (Test-Path $bulletExe)) {
+    Write-Host "FAIL  bullethell example missing"
+    $fail++
+  } else {
+    $env:BULLETHELL_SELFTEST = "1"
+    $env:LOVE_FRAMES = "1"
+    Push-Location $exampleBin
+    try { $output = @(& $bulletExe 2>&1); $code = $LASTEXITCODE }
+    finally { Pop-Location }
+    Remove-Item Env:BULLETHELL_SELFTEST, Env:LOVE_FRAMES -ErrorAction SilentlyContinue
+    if ($code -eq 0 -and ($output -match 'SELFTEST OK')) {
+      Write-Host "ok    bullethell selftest"
+      $pass++
+    } else {
+      Write-Host "FAIL  bullethell selftest (exit $code)"
+      $output | ForEach-Object { Write-Host $_ }
+      $fail++
+    }
+  }
+}
+
 # Starforge self-check. Covers deterministic waves, forge crafting, sentry
 # firing, high-wave bounds, and restart memory stability in the compiled example.
 if ($examplesBuilt) {

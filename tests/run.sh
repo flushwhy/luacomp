@@ -74,6 +74,28 @@ if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
     done
   fi
 
+  # Endless bullet-hell self-check. Covers deterministic rounds, high-round
+  # bounds, and restart memory stability in the compiled example.
+  if [ "$examples_ok" -eq 1 ]; then
+    bullet="$example_bin/bullethell"
+    [ -f "$bullet.exe" ] && bullet="$bullet.exe"
+    if [ ! -f "$bullet" ]; then
+      echo "FAIL  bullethell example missing"
+      fail=$((fail+1))
+    else
+      (cd "$example_bin" && BULLETHELL_SELFTEST=1 LOVE_FRAMES=1 "$bullet" > "$tmp/bullethell.txt" 2>&1)
+      code=$?
+      if [ "$code" -eq 0 ] && grep -q 'SELFTEST OK' "$tmp/bullethell.txt"; then
+        echo "ok    bullethell selftest"
+        pass=$((pass+1))
+      else
+        echo "FAIL  bullethell selftest (exit $code)"
+        cat "$tmp/bullethell.txt"
+        fail=$((fail+1))
+      fi
+    fi
+  fi
+
   # Starforge self-check. Covers deterministic waves, forge crafting, sentry
   # firing, high-wave bounds, and restart memory stability in the compiled example.
   if [ "$examples_ok" -eq 1 ]; then
