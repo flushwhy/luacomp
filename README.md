@@ -87,6 +87,10 @@ These read stdin or arguments and print to stdout:
 
 `logstats` counts log levels, `csvsum` totals a two-column CSV, `markdown` prints a heading outline, `algorithms` runs a sieve and quicksort with timings, and `todo` keeps a task list for one run. There is no file IO yet, so these tools read stdin or `arg`.
 
+## Release archives
+
+Tagged `v*` builds publish three archives for Linux, macOS, and Windows: `luacomp-<platform>.zip` with the compiler, `luacomp-examples-<platform>.zip` with the compiler and built examples, and `examples-<platform>.zip` with just the built examples. The example archives include the staged `examples/bin/` games and their assets.
+
 ## Real LÖVE GPU demo
 
 `demos/gpushader` is a fragment-shader demo for stock LÖVE 11.x. It checks a million fake AST nodes per frame on the GPU. It does not run under luacomp, which has no shaders or canvas.
