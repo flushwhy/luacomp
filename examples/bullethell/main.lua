@@ -14,15 +14,27 @@ local palette = {
   { 1.0, 0.45, 1.0 },
 }
 
+local SHOP_X, SHOP_Y = 58, 512
+local SHOP_RANGE2 = 55 * 55
+local TURRET_RANGE2 = 270 * 270
+local MAX_TURRETS = 4
+
 local player = {}
 local bullets = { player = {}, enemy = {} }
-local enemies, sparks, queue, stars = {}, {}, {}, {}
+local enemies, sparks, queue, stars, turrets = {}, {}, {}, {}, {}
 local fonts = {}
 local seed = 7654321
 local visual_t = 0
-local round, score, best = 1, 0, 0
+local round, score, best, coins = 1, 0, 0, 0
 local phase, phase_clock, banner, shake = "spawn", 0, 0, 0
 local paused, state = false, "play"
+
+local shop_items = {
+  { name = "Rapid Coil", desc = "shoot faster", price = 25, max = 3 },
+  { name = "Side Guns", desc = "wider spread", price = 35, max = 2 },
+  { name = "Heavy Core", desc = "+1 damage", price = 55, max = 3 },
+  { name = "Turret", desc = "press T to place", price = 40, max = 9 },
+}
 
 local function clamp(value, low, high)
   if value < low then return low end
@@ -33,6 +45,10 @@ end
 local function dist2(ax, ay, bx, by)
   local dx, dy = bx - ax, by - ay
   return dx * dx + dy * dy
+end
+
+local function near_shop()
+  return dist2(player.x, player.y, SHOP_X, SHOP_Y) < SHOP_RANGE2
 end
 
 -- Small deterministic generator. Keeps patterns repeatable without math.random.
@@ -57,6 +73,46 @@ local function add_sparks(x, y, red, green, blue, count)
   end
 end
 
+local function item_level(index)
+  if index == 1 then return player.fire_level end
+  if index == 2 then return player.side_level end
+  if index == 3 then return player.damage - 1 end
+  return player.turret_stock
+end
+
+local function item_price(index)
+  local step = index == 4 and 10 or 15
+  return shop_items[index].price + item_level(index) * step
+end
+
+local function buy_item(index)
+  local item = shop_items[index]
+  if not item then return false end
+  local level = item_level(index)
+  if level >= item.max then return false end
+  local price = item_price(index)
+  if coins < price then return false end
+
+  coins = coins - price
+  if index == 1 then player.fire_level = player.fire_level + 1
+  elseif index == 2 then player.side_level = player.side_level + 1
+  elseif index == 3 then player.damage = player.damage + 1
+  else player.turret_stock = player.turret_stock + 1 end
+  add_sparks(SHOP_X, SHOP_Y, 1, 0.85, 0.25, 12)
+  return true
+end
+
+local function place_turret()
+  if player.turret_stock <= 0 or #turrets >= MAX_TURRETS then return false end
+  player.turret_stock = player.turret_stock - 1
+  turrets[#turrets + 1] = {
+    x = player.x, y = player.y + 12,
+    angle = -math.pi / 2, cooldown = 0, life = 14,
+  }
+  add_sparks(player.x, player.y + 12, 0.4, 0.9, 1, 8)
+  return true
+end
+
 local function add_enemy_bullet(x, y, angle, speed, radius, hue, spin)
   bullets.enemy[#bullets.enemy + 1] = {
     x = x, y = y,
@@ -65,8 +121,10 @@ local function add_enemy_bullet(x, y, angle, speed, radius, hue, spin)
   }
 end
 
-local function add_player_bullet(x, y, vx, vy)
-  bullets.player[#bullets.player + 1] = { x = x, y = y, vx = vx, vy = vy, r = 4 }
+local function add_player_bullet(x, y, vx, vy, damage)
+  bullets.player[#bullets.player + 1] = {
+    x = x, y = y, vx = vx, vy = vy, r = 4, dmg = damage or 1,
+  }
 end
 
 local function aimed(e, speed, spread, count, hue)
@@ -223,19 +281,36 @@ local function update_player(dt)
     dx, dy = dx * 0.7071, dy * 0.7071
   end
 
+  player.moving = dx ~= 0 or dy ~= 0
+  if dx < 0 then player.face = -1 elseif dx > 0 then player.face = 1 end
+  if player.moving then
+    player.walk = player.walk + dt * 12
+  else
+    player.walk = 0
+  end
+
   player.focus = keyboard.isDown("lshift", "rshift")
   local speed = player.focus and 135 or 310
   player.x = clamp(player.x + dx * speed * dt, 16, W - 16)
   player.y = clamp(player.y + dy * speed * dt, 24, H - 24)
 
   if keyboard.isDown("z", "space") and player.cooldown <= 0 then
-    player.cooldown = 0.07
+    player.cooldown = math.max(0.025, 0.07 - player.fire_level * 0.012)
+    local damage = player.damage
     local gap = player.focus and 5 or 12
-    add_player_bullet(player.x - gap, player.y - 12, 0, -760)
-    add_player_bullet(player.x + gap, player.y - 12, 0, -760)
+    add_player_bullet(player.x - gap, player.y - 12, 0, -760, damage)
+    add_player_bullet(player.x + gap, player.y - 12, 0, -760, damage)
     if not player.focus then
-      add_player_bullet(player.x - 21, player.y, -120, -700)
-      add_player_bullet(player.x + 21, player.y, 120, -700)
+      add_player_bullet(player.x - 21, player.y, -120, -700, damage)
+      add_player_bullet(player.x + 21, player.y, 120, -700, damage)
+    end
+    if player.side_level >= 1 then
+      add_player_bullet(player.x - 30, player.y + 4, -180, -560, damage)
+      add_player_bullet(player.x + 30, player.y + 4, 180, -560, damage)
+    end
+    if player.side_level >= 2 then
+      add_player_bullet(player.x - 38, player.y + 10, -260, -430, damage)
+      add_player_bullet(player.x + 38, player.y + 10, 260, -430, damage)
     end
   end
 end
@@ -271,6 +346,40 @@ local function update_bullets(dt)
   end
 end
 
+local function update_turrets(dt)
+  local i = 1
+  while i <= #turrets do
+    local t = turrets[i]
+    t.life = t.life - dt
+    t.cooldown = t.cooldown - dt
+    if t.life <= 0 then
+      turrets[i] = turrets[#turrets]
+      turrets[#turrets] = nil
+    else
+      local target, closest = nil, TURRET_RANGE2
+      for _, e in ipairs(enemies) do
+        local d2 = dist2(t.x, t.y, e.x, e.y)
+        if d2 < closest then
+          target, closest = e, d2
+        end
+      end
+      if target then
+        t.angle = atan2(target.y - t.y, target.x - t.x)
+        if t.cooldown <= 0 then
+          t.cooldown = 0.32
+          local vx = math.cos(t.angle) * 640
+          local vy = math.sin(t.angle) * 640
+          add_player_bullet(t.x + math.cos(t.angle) * 12,
+            t.y + math.sin(t.angle) * 12, vx, vy, 1)
+        end
+      else
+        t.angle = -math.pi / 2
+      end
+      i = i + 1
+    end
+  end
+end
+
 local function hit_enemies()
   local shots = bullets.player
   local i = 1
@@ -282,11 +391,12 @@ local function hit_enemies()
       local e = enemies[j]
       local radius = e.r + b.r
       if dist2(b.x, b.y, e.x, e.y) < radius * radius then
-        e.hp = e.hp - 1
+        e.hp = e.hp - (b.dmg or 1)
         add_sparks(b.x, b.y, 0.6, 0.9, 1.0, 3)
         hit = true
         if e.hp <= 0 then
           score = score + e.score
+          coins = coins + (e.kind == "boss" and 80 or 6 + math.min(round, 20))
           if e.kind == "boss" then
             add_sparks(e.x, e.y, 1.0, 0.6, 0.3, 60)
             shake = 1.2
@@ -395,9 +505,12 @@ local function restart()
   player.x, player.y = W / 2, 520
   player.lives, player.invuln, player.cooldown = 3, 0, 0
   player.focus, player.t = false, 0
+  player.face, player.walk, player.moving = 1, 0, false
+  player.fire_level, player.side_level, player.damage = 0, 0, 1
+  player.turret_stock = 0
   bullets.player, bullets.enemy = {}, {}
-  enemies, sparks = {}, {}
-  round, score = 1, 0
+  enemies, sparks, turrets = {}, {}, {}
+  round, score, coins = 1, 0, 0
   phase, phase_clock, banner, shake = "spawn", 0, 0, 0
   paused, state = false, "play"
 
@@ -467,6 +580,27 @@ local function run_selftest()
   expect(#bullets.enemy < 600, "bullet list stays bounded")
 
   restart()
+  coins = 0
+  enemies = { { x = 200, y = 100, hp = 1, score = 50, r = 14, kind = "drone" } }
+  bullets.player = { { x = 200, y = 100, vx = 0, vy = 0, r = 4, dmg = 1 } }
+  hit_enemies()
+  expect(coins > 0 and #enemies == 0, "kills award coins")
+
+  coins = 500
+  expect(buy_item(1) and player.fire_level == 1, "rapid coil purchase")
+  expect(buy_item(3) and player.damage == 2, "heavy core purchase")
+  expect(buy_item(4) and player.turret_stock == 1, "turret purchase")
+  coins = 0
+  expect(not buy_item(2), "shop rejects an empty purse")
+
+  bullets.player = {}
+  enemies = { { x = player.x + 80, y = player.y + 12, hp = 20, score = 10,
+    r = 14, kind = "drone" } }
+  expect(place_turret() and #turrets == 1, "turret placement")
+  update_turrets(1 / 60)
+  expect(#bullets.player > 0, "turret auto-fires")
+
+  restart()
   collectgarbage()
   local baseline = collectgarbage("count")
   for i = 1, 120 do
@@ -514,6 +648,7 @@ function love.update(dt)
   update_player(dt)
   director(dt)
   update_enemies(dt)
+  update_turrets(dt)
   update_bullets(dt)
   hit_enemies()
   hit_player()
@@ -524,6 +659,26 @@ local function draw_stars()
   for _, star in ipairs(stars) do
     g.setColor(0.65, 0.75, 1.0, star.alpha)
     g.rectangle("fill", star.x, star.y, star.size, star.size)
+  end
+end
+
+local function draw_shop_door()
+  local x, y = SHOP_X, SHOP_Y
+  g.setColor(0.12, 0.18, 0.32)
+  g.rectangle("fill", x - 30, y - 36, 60, 62)
+  g.setColor(0.28, 0.5, 0.78)
+  g.rectangle("fill", x - 24, y - 30, 48, 20)
+  g.setColor(1, 0.85, 0.3)
+  g.rectangle("fill", x - 20, y - 26, 40, 4)
+  g.setColor(0.92, 0.96, 1)
+  g.rectangle("fill", x - 14, y - 2, 28, 26)
+  g.setColor(0.08, 0.12, 0.2)
+  g.rectangle("fill", x + 7, y + 8, 3, 3)
+
+  if state == "play" and near_shop() then
+    g.setFont(fonts.small)
+    g.setColor(1, 0.9, 0.4)
+    g.printf("E - shop", x - 40, y + 16, 80, "center")
   end
 end
 
@@ -578,20 +733,57 @@ local function draw_bullets()
   end
 end
 
+local function draw_turrets()
+  for _, t in ipairs(turrets) do
+    local alpha = math.min(1, t.life / 2)
+    local dx, dy = math.cos(t.angle), math.sin(t.angle)
+    local px, py = -dy, dx
+    g.setColor(0, 0, 0, 0.3 * alpha)
+    g.rectangle("fill", t.x - 9, t.y + 7, 18, 3)
+    g.setColor(0.32, 0.78, 0.9, alpha)
+    g.rectangle("fill", t.x - 8, t.y - 4, 16, 12)
+    g.setColor(0.9, 0.96, 1, alpha)
+    g.rectangle("fill", t.x - 5, t.y - 8, 10, 6)
+    g.setColor(1, 0.72, 0.28, alpha)
+    g.polygon("fill",
+      t.x + dx * 5 + px * 3, t.y + dy * 5 + py * 3,
+      t.x + dx * 17 + px * 3, t.y + dy * 17 + py * 3,
+      t.x + dx * 17 - px * 3, t.y + dy * 17 - py * 3,
+      t.x + dx * 5 - px * 3, t.y + dy * 5 - py * 3)
+  end
+end
+
 local function draw_player()
   if player.invuln > 0 and math.floor(player.t * 20) % 2 == 0 then return end
   local x, y = player.x, player.y
-  local flame = 9 + math.sin(player.t * 45) * 4
+  local face = player.face or 1
+  local swing = player.moving and math.sin(player.walk) * 3 or 0
+  local bob = player.moving and math.sin(player.walk * 2) * 1.5 or 0
+  local base = y - bob
 
-  g.setBlendMode("add")
-  g.setColor(1, 0.55, 0.2, 0.9)
-  g.polygon("fill", x - 5, y + 9, x + 5, y + 9, x, y + 9 + flame)
-  g.setBlendMode("alpha")
+  g.setColor(0, 0, 0, 0.35)
+  g.rectangle("fill", x - 9, y + 11, 18, 3)
 
-  g.setColor(0.25, 0.8, 1.0)
-  g.polygon("fill", x, y - 19, x + 15, y + 13, x, y + 6, x - 15, y + 13)
-  g.setColor(0.9, 1, 1)
-  g.polygon("line", x, y - 19, x + 15, y + 13, x, y + 6, x - 15, y + 13)
+  g.setColor(0.18, 0.45, 0.85)
+  g.rectangle("fill", x - 8, base + 4 + swing, 6, 9)
+  g.rectangle("fill", x + 2, base + 4 - swing, 6, 9)
+
+  g.setColor(0.25, 0.65, 0.95)
+  g.rectangle("fill", x - 13, base - 7 - swing * 0.7, 5, 13)
+  g.rectangle("fill", x + 8, base - 7 + swing * 0.7, 5, 13)
+
+  g.setColor(0.2, 0.8, 1.0)
+  g.rectangle("fill", x - 9, base - 10, 18, 15)
+  g.setColor(0.1, 0.4, 0.7)
+  g.rectangle("fill", x - 9, base + 2, 18, 3)
+
+  g.setColor(0.95, 0.98, 1)
+  g.rectangle("fill", x - 7, base - 22, 14, 12)
+  g.setColor(0.08, 0.12, 0.2)
+  g.rectangle("fill", x - 4 + face, base - 18, 2, 3)
+  g.rectangle("fill", x + 2 + face, base - 18, 2, 3)
+  g.setColor(1, 0.55, 0.25)
+  g.rectangle("fill", x - 8, base - 24, 16, 3)
 
   if player.focus then
     g.setColor(1, 1, 1)
@@ -618,12 +810,22 @@ local function draw_hud()
   g.setColor(0.7, 0.8, 1)
   g.print(string.format("BEST %07d", best), 16, 48)
   g.print(string.format("ROUND %d", round), 700, 18)
-  g.print("arrows move   Z shoot   shift focus   P pause   R restart", 16, 570)
+  g.setColor(1, 0.85, 0.3)
+  g.print("COINS " .. coins, 16, 76)
+  g.print("TURRETS " .. player.turret_stock .. "/" .. MAX_TURRETS, 700, 48)
+  g.setColor(0.7, 0.8, 1)
+  g.print("arrows move   Z shoot   shift focus   T turret", 16, 558)
+  g.print("E shop   P pause   R restart", 16, 578)
 
   for i = 1, player.lives do
     local x = 700 + i * 22
-    g.setColor(0.25, 0.8, 1.0)
-    g.polygon("fill", x, 560, x + 8, 578, x, 574, x - 8, 578)
+    g.setColor(0.95, 0.98, 1)
+    g.rectangle("fill", x - 6, 562, 12, 10)
+    g.setColor(1, 0.55, 0.25)
+    g.rectangle("fill", x - 7, 560, 14, 2)
+    g.setColor(0.08, 0.12, 0.2)
+    g.rectangle("fill", x - 3, 565, 2, 2)
+    g.rectangle("fill", x + 1, 565, 2, 2)
   end
 
   if banner > 0 then
@@ -631,6 +833,41 @@ local function draw_hud()
     g.setColor(1, 1, 1, math.min(1, banner))
     local label = round % 5 == 0 and "BOSS ROUND " .. round or "ROUND " .. round
     g.printf(label, 0, 230, W, "center")
+  end
+end
+
+local function draw_shop()
+  g.setColor(0, 0, 0, 0.82)
+  g.rectangle("fill", 0, 0, W, H)
+
+  g.setFont(fonts.big)
+  g.setColor(1, 0.9, 0.55)
+  g.printf("BLOCK SHOP", 0, 80, W, "center")
+  g.setFont(fonts.small)
+  g.setColor(0.8, 0.9, 1)
+  g.printf("coins " .. coins .. "   press 1-4 to buy, E or Esc to leave",
+    0, 132, W, "center")
+
+  for i = 1, #shop_items do
+    local item = shop_items[i]
+    local y = 180 + (i - 1) * 72
+    local level = item_level(i)
+    local progress = i == 4 and ("stock " .. level)
+      or ("level " .. level .. "/" .. item.max)
+
+    g.setColor(0.1, 0.16, 0.28)
+    g.rectangle("fill", 150, y, 500, 60)
+    g.setColor(0.25, 0.55, 0.85)
+    g.rectangle("fill", 150, y, 6, 60)
+
+    g.setFont(fonts.mid)
+    g.setColor(1, 1, 1)
+    g.print(i .. "  " .. item.name, 170, y + 6)
+    g.setFont(fonts.small)
+    g.setColor(0.75, 0.85, 1)
+    g.print(item.desc .. "   " .. progress, 170, y + 34)
+    g.setColor(1, 0.85, 0.3)
+    g.printf(item_price(i) .. " coins", 500, y + 18, 130, "right")
   end
 end
 
@@ -647,9 +884,11 @@ end
 
 function love.draw()
   draw_stars()
+  draw_shop_door()
   g.push()
   g.translate(math.sin(visual_t * 91.7) * shake * 7,
     math.cos(visual_t * 73.3) * shake * 7)
+  draw_turrets()
   for _, e in ipairs(enemies) do draw_enemy(e) end
   draw_bullets()
   if state == "play" then draw_player() end
@@ -657,7 +896,9 @@ function love.draw()
   g.pop()
   draw_hud()
 
-  if state == "gameover" then
+  if state == "shop" then
+    draw_shop()
+  elseif state == "gameover" then
     draw_overlay("GAME OVER", string.format("score %d   -   press R to restart", score))
   elseif paused then
     draw_overlay("PAUSED", "press P to resume")
@@ -665,7 +906,21 @@ function love.draw()
 end
 
 function love.keypressed(key)
+  if state == "shop" then
+    if key == "e" or key == "escape" then state = "play"
+    elseif key == "1" then buy_item(1)
+    elseif key == "2" then buy_item(2)
+    elseif key == "3" then buy_item(3)
+    elseif key == "4" then buy_item(4) end
+    return
+  end
+
   if key == "escape" then love.event.quit() end
   if key == "p" and state == "play" then paused = not paused end
   if key == "r" and state == "gameover" then restart() end
+  if key == "e" and state == "play" and near_shop() then
+    paused = false
+    state = "shop"
+  end
+  if key == "t" and state == "play" then place_turret() end
 end
