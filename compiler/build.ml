@@ -175,6 +175,11 @@ let copy_file source destination =
   (try Sys.remove destination with _ -> ());
   Sys.rename temporary_file destination
 
+(* OCaml's text/binary copy creates a 0644 file. On Unix a cached executable
+   must regain its execute bit when it is restored. *)
+let make_executable path =
+  if not Sys.win32 then (try Unix.chmod path 0o755 with _ -> ())
+
 (* Guard: "0" means enabled so scripts can leave the variable set. *)
 let cache_disabled () =
   match Sys.getenv_opt "LUACOMP_NO_CACHE" with
@@ -357,7 +362,11 @@ let native_build cfg ~ir ~out ~keep =
     in
     (match result with
      | Ok () when not (cache_disabled ()) ->
-       (try mkdir_p (Filename.dirname cached_exe); copy_file out cached_exe with _ -> ())
+       (try
+          mkdir_p (Filename.dirname cached_exe);
+          copy_file out cached_exe;
+          make_executable cached_exe
+        with _ -> ())
      | _ -> ());
     (try Sys.remove log_file with _ -> ());
     result
@@ -366,7 +375,10 @@ let native_build cfg ~ir ~out ~keep =
   if cache_hit then begin
     Ui.begin_ "cache" "reusing executable";
     let copied =
-      try copy_file cached_exe out; true
+      try
+        copy_file cached_exe out;
+        make_executable out;
+        true
       with _ -> false
     in
     Ui.finish ~detail:(if copied then "hit" else "copy failed") ();
