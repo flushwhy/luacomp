@@ -143,7 +143,10 @@ output mismatch"
     "$plain_exe" > "$valgrind_run" 2>&1
   valgrind_code=$?
 
-  valgrind_findings=$(grep -E 'definitely lost|indirectly lost|ERROR SUMMARY: [1-9]' \
+  valgrind_findings=$(grep -E \
+    -e 'definitely lost: [1-9]' \
+    -e 'indirectly lost: [1-9]' \
+    -e 'ERROR SUMMARY: [1-9]' \
     "$valgrind_run" 2>/dev/null || true)
 
   if [ "$valgrind_code" -eq 0 ] && [ -z "$valgrind_findings" ]; then
