@@ -1306,6 +1306,80 @@ let store_lvalue fn_state lv v =
        ins fn_state "call void @lr_setglobal_c(ptr %s, ptr %s, ptr %s)" key v (global_cache fn_state.module_state key)
      | RStatic _ | Unresolved -> failwith "internal error: bad assignment target")
 
+(* A fused field read-modify-write may only bypass the second probe when both
+   operands are already numeric values. Calls, indexing, and globals are
+   excluded so the field node cannot be rehashed while we hold its pointer. *)
+let rec simple_value_expr = function
+  | Int _ | Float _ | Str _ | True | False | Nil -> true
+  | Var { res = RLocal _ | RUpval _; _ } -> true
+  | Paren e -> simple_value_expr e
+  | _ -> false
+
+let rec simple_table_expr = function
+  | Var { res = RLocal _ | RUpval _; _ } -> true
+  | Paren e -> simple_table_expr e
+  | _ -> false
+
+let field_rmw_shape obj key l e =
+  match strip_parens e with
+  | Bin ((Add | Sub | Mul) as op, a, b, el) when el = l ->
+    (match strip_parens a with
+     | Index (o, Str k, il) when il = l && strip_parens o = strip_parens obj && k = key ->
+       Some (op, true, b)
+     | _ ->
+       (match strip_parens b with
+        | Index (o, Str k, il) when il = l && strip_parens o = strip_parens obj && k = key ->
+          Some (op, false, a)
+        | _ -> None))
+  | _ -> None
+
+let numeric_pair fn_state a b =
+  let at = tag_of fn_state a and bt = tag_of fn_state b in
+  let ai = reg fn_state and af = reg fn_state and bi = reg fn_state and bf = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 2" ai at;
+  ins fn_state "%s = icmp eq i64 %s, 3" af at;
+  ins fn_state "%s = icmp eq i64 %s, 2" bi bt;
+  ins fn_state "%s = icmp eq i64 %s, 3" bf bt;
+  let an = reg fn_state and bn = reg fn_state and both = reg fn_state in
+  ins fn_state "%s = or i1 %s, %s" an ai af;
+  ins fn_state "%s = or i1 %s, %s" bn bi bf;
+  ins fn_state "%s = and i1 %s, %s" both an bn;
+  both
+
+let field_rmw_assign fn_state obj key op field_on_left other l =
+  let objv = expr fn_state obj in
+  let keyv = key_const fn_state.module_state key in
+  set_site fn_state l (describe (Index (obj, Str key, l))) (describe other);
+  let call_op dst left right =
+    ins fn_state "call void @%s(ptr %s, ptr %s, ptr %s)" (binop_fn op) dst left right
+  in
+  guarded_string_access fn_state objv keyv l
+    (fun node ->
+       let old = new_slot fn_state in
+       let loaded = reg fn_state in
+       ins fn_state "%s = load %%V, ptr %s" loaded (offset_ptr fn_state node 16);
+       ins fn_state "store %%V %s, ptr %s" loaded old;
+       let otherv = expr fn_state other in
+       let res = new_slot fn_state in
+       if field_on_left then call_op res old otherv else call_op res otherv old;
+       let direct = sprintf "Lrmwdirect%d" (fresh fn_state) in
+       let canonical = sprintf "Lrmwcanon%d" (fresh fn_state) in
+       term fn_state "br i1 %s, label %%%s, label %%%s" (numeric_pair fn_state old otherv) direct canonical;
+       label fn_state canonical;
+       ins fn_state "call void @lr_setindex(ptr %s, ptr %s, ptr %s)" objv keyv res;
+       term fn_state "br label %%%s" direct;
+       label fn_state direct;
+       let tmp = reg fn_state in
+       ins fn_state "%s = load %%V, ptr %s" tmp res;
+       ins fn_state "store %%V %s, ptr %s" tmp (offset_ptr fn_state node 16))
+    (fun () ->
+       let old = new_slot fn_state in
+       ins fn_state "call void @lr_index(ptr %s, ptr %s, ptr %s)" old objv keyv;
+       let otherv = expr fn_state other in
+       let res = new_slot fn_state in
+       if field_on_left then call_op res old otherv else call_op res otherv old;
+       ins fn_state "call void @lr_setindex(ptr %s, ptr %s, ptr %s)" objv keyv res)
+
 (* ---- statements ---- *)
 
 let ret_array fn_state arr k last =
@@ -1332,6 +1406,13 @@ let rec stmt fn_state = function
     when not (typed_local fn_state id) ->
     if not (accum_assign fn_state id op a b l) then
       store_lvalue fn_state (LVar v) (expr fn_state e)
+  | Assign ([ (Index (obj, Str key, l) as t) ], [ e ], _) when simple_table_expr obj ->
+    (match field_rmw_shape obj key l e with
+     | Some (op, field_on_left, other) when simple_value_expr other ->
+       field_rmw_assign fn_state obj key op field_on_left other l
+     | _ ->
+       let lv = prep_lvalue fn_state ~dup:false t in
+       store_lvalue fn_state lv (expr fn_state e))
   | Assign ([ t ], [ e ], _) ->
     let lv = prep_lvalue fn_state ~dup:false t in
     store_lvalue fn_state lv (expr fn_state e)

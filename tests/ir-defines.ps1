@@ -87,6 +87,22 @@ foreach ($file in $files) {
     }
   }
 
+  if ($file.BaseName -eq "field_rmw_fastpath" -or $file.BaseName -eq "field_rmw_fastpath51") {
+    $irText = $ir -join "`n"
+    if ($irText -notmatch 'call i32 @memcmp') {
+      Write-Host "FAIL  $($file.BaseName) missing fused field probe"
+      $failures++
+    }
+    if ($irText -notmatch 'call void @lr_index') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical index fallback"
+      $failures++
+    }
+    if ($irText -notmatch 'call void @lr_setindex') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical setindex fallback"
+      $failures++
+    }
+  }
+
   if ($file.BaseName -eq "field_call_scalars" -or $file.BaseName -eq "field_call_scalars51") {
     $irText = $ir -join "`n"
     $directScalarStore = 'getelementptr inbounds %V, ptr %a\d+, i64 \d+\r?\n' +
