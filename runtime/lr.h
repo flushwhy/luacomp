@@ -153,6 +153,7 @@ void lr_index(Value *dst, const Value *obj, const Value *key);
 void lr_setindex(const Value *obj, const Value *key, const Value *val);
 int64_t lr_len_i(const Value *v);
 double lr_len_d(const Value *v);
+int32_t lr_ipairs_fast(const Value *f, const Value *s, const Value *c);
 NORETURN void lr_throw(Value v);
 NORETURN void lr_error(const char *fmt, ...);
 

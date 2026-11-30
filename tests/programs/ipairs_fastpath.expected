@@ -1,0 +1,12 @@
+1	10
+2	20
+3	30
+hole	1	1
+meta	1	1
+meta	2	22
+indexed	2,3
+added	1	1
+added	2	99
+alias	1	10
+custom	1	110
+custom	2	120

@@ -51,6 +51,8 @@ let declarations =
    declare double @lr_forlimit_d(ptr)\n\
     declare i64 @lr_len_i(ptr)\n\
     declare double @lr_len_d(ptr)\n\
+    declare i32 @lr_ipairs_fast(ptr, ptr, ptr)\n\
+    declare ptr @table_getint(ptr, i64)\n\
    declare i64 @lr_idiv_i(i64, i64)\n\
    declare i64 @lr_mod_i(i64, i64)\n\
    declare double @lr_mod_f(double, double)\n\

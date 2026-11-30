@@ -1771,19 +1771,71 @@ and generic_loop fn_state d start stop step b =
 and gen_for fn_state decls exprs b line =
   if List.length decls <= 2 then gen_for_fast fn_state decls exprs b line else gen_for_generic fn_state decls exprs b line
 
+and set_ipairs_key fn_state slot i =
+  if !Lexer.lua51 then begin
+    let d = reg fn_state in
+    ins fn_state "%s = sitofp i64 %s to double" d i;
+    set_tagged fn_state slot 3 "double" d
+  end else set_tagged fn_state slot 2 "i64" i
+
 and gen_for_fast fn_state decls exprs b line =
   let n = fresh fn_state in
   let lcond = sprintf "Lcond%d" n and body = sprintf "Lbody%d" n and fin = sprintf "Lend%d" n in
+  let fast = sprintf "Lipairs%d" n and fastcond = sprintf "Lipaircond%d" n
+  and fastread = sprintf "Lipairsread%d" n and fastbody = sprintf "Lipairsbody%d" n
+  and fallback = sprintf "Lipairfallback%d" n in
   let vals = explist fn_state exprs 3 in
   let f = copy_tmp fn_state (List.nth vals 0) and s = copy_tmp fn_state (List.nth vals 1)
   and c = copy_tmp fn_state (List.nth vals 2) in
   let k = new_slot fn_state and v = new_slot fn_state in
-  label fn_state lcond;
+  let ip = alloca_raw fn_state "i64" in
   set_site fn_state line None None;
   let ok = reg fn_state and okb = reg fn_state in
-  ins fn_state "%s = call i32 @lr_forin(ptr %s, ptr %s, ptr %s, ptr %s, ptr %s)" ok f s c k v;
+  ins fn_state "%s = call i32 @lr_ipairs_fast(ptr %s, ptr %s, ptr %s)" ok f s c;
   ins fn_state "%s = icmp ne i32 %s, 0" okb ok;
-  term fn_state "br i1 %s, label %%%s, label %%%s" okb body fin;
+  term fn_state "br i1 %s, label %%%s, label %%%s" okb fast lcond;
+  label fn_state fast;
+  ins fn_state "store i64 1, ptr %s" ip;
+  term fn_state "br label %%%s" fastcond;
+  label fn_state fastcond;
+  set_site fn_state line None None;
+  let i = reg fn_state in
+  ins fn_state "%s = load i64, ptr %s" i ip;
+  let tp = ptr_payload fn_state s in
+  let nometa = table_has_no_meta fn_state tp in
+  term fn_state "br i1 %s, label %%%s, label %%%s" nometa fastread fallback;
+  label fn_state fastread;
+  let prev = reg fn_state in
+  ins fn_state "%s = sub i64 %s, 1" prev i;
+  set_ipairs_key fn_state c prev;
+  let ep = reg fn_state in
+  ins fn_state "%s = call ptr @table_getint(ptr %s, i64 %s)" ep tp i;
+  let etag = tag_of fn_state ep in
+  let isnil = reg fn_state in
+  ins fn_state "%s = icmp eq i64 %s, 0" isnil etag;
+  term fn_state "br i1 %s, label %%%s, label %%%s" isnil fin fastbody;
+  label fn_state fastbody;
+  set_ipairs_key fn_state k i;
+  copy fn_state v ep;
+  List.iteri (fun j (d : decl) -> init_local_value fn_state d.did (if j = 0 then k else v)) decls;
+  loop_body fn_state fin b;
+  if not fn_state.terminated then begin
+    let next = reg fn_state in
+    ins fn_state "%s = add i64 %s, 1" next i;
+    ins fn_state "store i64 %s, ptr %s" next ip;
+    term fn_state "br label %%%s" fastcond
+  end;
+  label fn_state fallback;
+  let prev = reg fn_state in
+  ins fn_state "%s = sub i64 %s, 1" prev i;
+  set_ipairs_key fn_state c prev;
+  term fn_state "br label %%%s" lcond;
+  label fn_state lcond;
+  set_site fn_state line None None;
+  let ok2 = reg fn_state and ok2b = reg fn_state in
+  ins fn_state "%s = call i32 @lr_forin(ptr %s, ptr %s, ptr %s, ptr %s, ptr %s)" ok2 f s c k v;
+  ins fn_state "%s = icmp ne i32 %s, 0" ok2b ok2;
+  term fn_state "br i1 %s, label %%%s, label %%%s" ok2b body fin;
   label fn_state body;
   List.iteri (fun j (d : decl) -> init_local_value fn_state d.did (if j = 0 then k else v)) decls;
   loop_body fn_state fin b;

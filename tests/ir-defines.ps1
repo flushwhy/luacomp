@@ -87,6 +87,26 @@ foreach ($file in $files) {
     }
   }
 
+  if ($file.BaseName -eq "ipairs_fastpath" -or $file.BaseName -eq "ipairs_fastpath51") {
+    $irText = $ir -join "`n"
+    if ($irText -notmatch 'call i32 @lr_ipairs_fast') {
+      Write-Host "FAIL  $($file.BaseName) missing ipairs shape guard"
+      $failures++
+    }
+    if ($irText -notmatch 'call ptr @table_getint') {
+      Write-Host "FAIL  $($file.BaseName) missing raw ipairs element read"
+      $failures++
+    }
+    if ($irText -notmatch 'call i32 @lr_forin') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical ipairs fallback"
+      $failures++
+    }
+    if ($file.BaseName -eq "ipairs_fastpath51" -and $irText -notmatch 'sitofp i64') {
+      Write-Host "FAIL  $($file.BaseName) missing Lua 5.1 float keys"
+      $failures++
+    }
+  }
+
   if ($file.BaseName -eq "field_rmw_fastpath" -or $file.BaseName -eq "field_rmw_fastpath51") {
     $irText = $ir -join "`n"
     if ($irText -notmatch 'call i32 @memcmp') {

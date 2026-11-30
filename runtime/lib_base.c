@@ -97,10 +97,12 @@ NATIVE(b_pairs) {
 
 NATIVE(b_ipairs_iter) {
   int64_t i = lr_checkint(a, n, 1, "ipairs") + 1;
-  Value key = int_v(i), val;
-  lr_index(&val, arg_at(a, n, 0), &key);
+  Value key = LUA51 ? flt_v((double)i) : int_v(i), val;
+  const Value *tbl = arg_at(a, n, 0);
+  if (LUA51 && tbl->tag == T_TABLE) val = *table_get(tbl->v.t, &key);
+  else lr_index(&val, tbl, &key);
   if (val.tag == T_NIL) return ret1(nil_v());
-  return ret2(LUA51 ? flt_v((double)i) : key, val);
+  return ret2(key, val);
 }
 
 NATIVE(b_ipairs) {
@@ -108,6 +110,14 @@ NATIVE(b_ipairs) {
   if (tv.tag != T_TABLE) lr_error("bad argument #1 to 'ipairs' (table expected, got %s)", lr_typename(&tv));
   lr_R[0] = fn_v(&ipairs_iter_fn); lr_R[1] = tv; lr_R[2] = LUA51 ? flt_v(0) : int_v(0);
   return 3;
+}
+
+int32_t lr_ipairs_fast(const Value *f, const Value *s, const Value *c) {
+  if (f->tag != T_FUNC || s->tag != T_TABLE || s->v.t->meta) return 0;
+  if (f->v.f->fn != b_ipairs_iter) return 0;
+  if (c->tag == T_INT) return c->v.i == 0;
+  if (c->tag == T_FLT) return c->v.d == 0.0;
+  return 0;
 }
 
 NATIVE(b_select) {
