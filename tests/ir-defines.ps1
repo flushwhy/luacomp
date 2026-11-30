@@ -87,6 +87,22 @@ foreach ($file in $files) {
     }
   }
 
+  if ($file.BaseName -eq "static_value_call" -or $file.BaseName -eq "static_value_call51") {
+    $irText = $ir -join "`n"
+    if ($irText -notmatch 'call i32 @fv[0-9]+\(') {
+      Write-Host "FAIL  $($file.BaseName) missing fixed-arity value call"
+      $failures++
+    }
+    if ($irText -notmatch 'define internal i32 @fv[0-9]+\(') {
+      Write-Host "FAIL  $($file.BaseName) missing fixed-arity value entry"
+      $failures++
+    }
+    if ($irText -notmatch 'call i32 @lr_call') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical value call"
+      $failures++
+    }
+  }
+
   if ($file.BaseName -eq "ipairs_fastpath" -or $file.BaseName -eq "ipairs_fastpath51") {
     $irText = $ir -join "`n"
     if ($irText -notmatch 'call i32 @lr_ipairs_fast') {

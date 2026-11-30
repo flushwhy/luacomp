@@ -2,7 +2,7 @@ open Frontend
 open Ast
 open Printf
 
-type fn_variant = Generic | Typed | TypedSide | FastCompare
+type fn_variant = Generic | Typed | TypedSide | FastCompare | ValueDirect
 
 type modstate = {
   consts : Buffer.t;
@@ -62,17 +62,20 @@ let label fn_state l =
 let fname fid = if fid = 0 then "@lua_main" else sprintf "@f%d" fid
 let fast_symbol fid = sprintf "@fc%d" fid
 let typed_symbol fid = sprintf "@fd%d" fid
+let value_symbol fid = sprintf "@fv%d" fid
 
 let variant_symbol fid = function
   | Generic | Typed -> fname fid
   | TypedSide -> typed_symbol fid
   | FastCompare -> fast_symbol fid
+  | ValueDirect -> value_symbol fid
 
 let variant_name = function
   | Generic -> "generic"
   | Typed -> "typed"
   | TypedSide -> "typed side entry"
   | FastCompare -> "fast comparison"
+  | ValueDirect -> "fixed-arity value entry"
 
 let variant_label (fid, variant) = sprintf "fid %d %s" fid (variant_name variant)
 
@@ -276,6 +279,21 @@ let static_call_sig module_state fid =
     | Some (param_types, return_type) when fid <> 0 && not (func_has_upvals module_state fid) ->
       Some (param_types, return_type, variant_symbol fid TypedSide)
     | _ -> None
+
+(* Generic functions keep the array ABI for value calls and varargs. A second
+   fixed-arity entry lets known static calls pass Value slots directly, including
+   upvalues and mixed argument types. *)
+let static_value_sig module_state fid =
+  if fid = 0 then None else
+  match Infer.sig_of_fid module_state.infer fid with
+  | Some _ -> None
+  | None ->
+    match Hashtbl.find_opt module_state.infer.Infer.by_fid fid with
+    | Some id ->
+      (match Hashtbl.find_opt module_state.info.Resolve.sfuncs id with
+       | Some f when not f.vararg -> Some (List.length f.params, value_symbol fid)
+       | _ -> None)
+    | None -> None
 
 let llty = function Infer.TInt -> "i64" | _ -> "double"
 

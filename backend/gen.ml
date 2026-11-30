@@ -756,10 +756,19 @@ and call_raw fn_state e =
          | _ ->
            (match static_fid fn_state f with
             | Some fid when snd (split_multi args) = None ->
-              let arr, k = fill_args fn_state None args in
-              let n = reg fn_state in
-              ins fn_state "%s = call i32 %s(ptr %s, ptr %s, i32 %d)" n (fname fid) (func_closure fn_state fid) arr k;
-              n
+              (match static_value_sig fn_state.module_state fid with
+               | Some (arity, symbol) when arity = List.length args ->
+                 let slots = List.map (expr fn_state) args in
+                 set_site fn_state l (describe f) None;
+                 let n = reg fn_state in
+                 ins fn_state "%s = call i32 %s(ptr %s%s)" n symbol (func_closure fn_state fid)
+                   (String.concat "" (List.map (fun slot -> ", ptr " ^ slot) slots));
+                 n
+               | _ ->
+                 let arr, k = fill_args fn_state None args in
+                 let n = reg fn_state in
+                 ins fn_state "%s = call i32 %s(ptr %s, ptr %s, i32 %d)" n (fname fid) (func_closure fn_state fid) arr k;
+                 n)
             | _ -> let callee = expr fn_state f in call_with fn_state callee None args l (describe f)))
      | MethCall (o, name, args, l) ->
        let obj = expr fn_state o in

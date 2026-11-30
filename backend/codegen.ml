@@ -165,11 +165,41 @@ let gen_typed_side_entry module_state (f : func) param_types return_type =
   let typed_state = { module_state with infer = module_state.typed_infer } in
   gen_typed_function_with typed_state ~variant:TypedSide ~symbol:(variant_symbol f.fid TypedSide) f param_types return_type
 
+let gen_value_direct_function module_state (f : func) =
+  let symbol = value_symbol f.fid in
+  if claim_function module_state f ValueDirect symbol then begin
+    let fn_state = new_fs module_state f in
+    Array.iteri (fun i _ -> ignore (upval_ptr fn_state i)) f.upvals;
+    List.iteri
+      (fun i (d : decl) ->
+         let arg = sprintf "%%a%d" (i + 1) in
+         if typed_local fn_state d.did then begin
+           let tmp = new_slot fn_state in
+           copy fn_state tmp arg;
+           store_typed fn_state d.did (payload_load fn_state (local_ty fn_state d.did) tmp)
+         end else if guarded_local fn_state d.did then begin
+           let ty = local_ty fn_state d.did in
+           let tmp = new_slot fn_state in
+           copy fn_state tmp arg;
+           init_box_typed fn_state d.did ty (payload_load fn_state ty tmp)
+         end else
+           copy fn_state (new_local fn_state d.did) arg)
+      f.params;
+    Gen.block fn_state f.body;
+    if not fn_state.terminated then term fn_state "ret i32 0";
+    let params = "ptr %self" ^ String.concat ""
+      (List.mapi (fun i _ -> sprintf ", ptr %%a%d" (i + 1)) f.params) in
+    bprintf module_state.funcs
+      "define internal i32 %s(%s) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
+      symbol params (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
+  end
+
 let gen_function module_state (f : func) =
   match Infer.sig_of_fid module_state.infer f.fid with
   | Some (param_types, return_type) -> gen_typed_function module_state f param_types return_type
   | None ->
     if claim_function module_state f Generic (variant_symbol f.fid Generic) then begin
+      if f.fid <> 0 && not f.vararg then gen_value_direct_function module_state f;
       let fn_state = new_fs module_state f in
       entry_code fn_state f;
       Gen.block fn_state f.body;
