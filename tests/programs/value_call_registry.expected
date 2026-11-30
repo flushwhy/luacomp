@@ -1,0 +1,14 @@
+alias	3	7
+extra	11
+short	false	string
+zero	42	42
+multi	3
+vararg	1	1
+closure	14
+callable	42
+field	19
+replaced	-1
+resume1	true	5
+yield	6
+resume2	true
+badcallee	false	string

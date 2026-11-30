@@ -40,12 +40,20 @@ struct Value {
   union { int64_t i; double d; LStr *s; Table *t; Closure *f; void *p; } v;
 };
 
+typedef int32_t (*FixedCall)(Closure *self, Value *args);
 typedef int32_t (*LFunc)(Closure *self, Value *args, int32_t nargs);
-struct Closure { LFunc fn; int64_t nup; Value *up[]; };
+struct Closure {
+  LFunc fn;
+  int64_t nup;
+  FixedCall fixed_call;
+  int64_t fixed_arity;
+  Value *up[];
+};
 typedef int32_t (*FastCompare)(Value *left, Value *right);
 
 void lr_register_fast(Closure *closure, FastCompare compare);
 FastCompare lr_lookup_fast(Closure *closure);
+void lr_register_call(Closure *closure, int32_t arity, FixedCall call);
 
 typedef struct { Value key, val; } Node;
 struct Table {

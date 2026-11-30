@@ -30,6 +30,7 @@ let declarations =
    declare i32 @lr_call(ptr, ptr, i32)\n\
    declare i32 @lr_call_ext(ptr, ptr, i32, ptr, i32)\n\
    declare void @lr_register_fast(ptr, ptr)\n\
+   declare void @lr_register_call(ptr, i32, ptr)\n\
    declare i32 @lr_ret_array(ptr, i32)\n\
    declare i32 @lr_ret_spread(ptr, i32, ptr, i32)\n\
    declare void @lr_arg(ptr, ptr, i32, i32)\n\
@@ -119,6 +120,10 @@ let entry_code fn_state (f : func) =
     Hashtbl.iter
       (fun fid _ -> ins fn_state "call void @lr_register_fast(ptr @c%d, ptr %s)" fid (fast_symbol fid))
       fn_state.module_state.fast_names;
+    Hashtbl.iter
+      (fun fid (arity, symbol) ->
+         ins fn_state "call void @lr_register_call(ptr @c%d, i32 %d, ptr %s)" fid arity symbol)
+      fn_state.module_state.value_calls;
     if fn_state.module_state.love then ins fn_state "call void @lr_love_boot()"
   end
 
@@ -194,6 +199,24 @@ let gen_value_direct_function module_state (f : func) =
       symbol params (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
   end
 
+let gen_value_call_adapter module_state (f : func) =
+  match static_value_sig module_state f.fid with
+  | Some (arity, symbol) when f.fid <> 0 && not (func_has_upvals module_state f.fid) ->
+    let adapter = variant_symbol f.fid ValueCallAdapter in
+    if claim_function module_state f ValueCallAdapter adapter then begin
+      ignore (func_const module_state f.fid);
+      Hashtbl.replace module_state.value_calls f.fid (arity, adapter);
+      let b = Buffer.create 256 in
+      bprintf b "define internal i32 %s(ptr %%self, ptr %%args) {\nentry:\n" adapter;
+      for i = 0 to arity - 1 do
+        bprintf b "  %%v%d = getelementptr inbounds %%V, ptr %%args, i64 %d\n" i i
+      done;
+      let arguments = String.concat "" (List.init arity (fun i -> sprintf ", ptr %%v%d" i)) in
+      bprintf b "  %%r = call i32 %s(ptr %%self%s)\n  ret i32 %%r\n}\n\n" symbol arguments;
+      Buffer.add_string module_state.funcs (Buffer.contents b)
+    end
+  | _ -> ()
+
 let gen_function module_state (f : func) =
   match Infer.sig_of_fid module_state.infer f.fid with
   | Some (param_types, return_type) -> gen_typed_function module_state f param_types return_type
@@ -215,13 +238,14 @@ let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info
     { consts = Buffer.create 1024; funcs = Buffer.create 4096; queue = Queue.create ();
       info; infer; typed_infer; keys = Hashtbl.create 64; fconsts = Hashtbl.create 16;
       emitted = Hashtbl.create 32; symbol_owner = Hashtbl.create 32;
-      fast_names = Hashtbl.create 16; bakes = Hashtbl.create 16;
+      fast_names = Hashtbl.create 16; value_calls = Hashtbl.create 16; bakes = Hashtbl.create 16;
       modules; love; files; sites = Hashtbl.create 64;
       profile_path; source_digest; advisor_conservative; skip_probe_lines;
       nkey = 0; nbake = 0 }
   in
   let prepared = Hashtbl.create 16 in
   let prepared_side = Hashtbl.create 16 in
+  let prepared_call = Hashtbl.create 16 in
   let prepare_fast f =
     if not (Hashtbl.mem prepared f.fid) then begin
       Hashtbl.add prepared f.fid ();
@@ -240,10 +264,19 @@ let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info
         gen_typed_side_entry module_state f param_types return_type
       | None -> ()
   in
+  let prepare_value_call f =
+    let fid = f.fid in
+    if fid <> 0 && not (Hashtbl.mem prepared_call fid) then begin
+      Hashtbl.add prepared_call fid ();
+      gen_value_call_adapter module_state f
+    end
+  in
   List.iter prepare_fast (Fastcmp.all_functions chunk);
   List.iter (fun (_, f) -> List.iter prepare_fast (Fastcmp.all_functions f)) modules;
   List.iter prepare_side_entry (Fastcmp.all_functions chunk);
   List.iter (fun (_, f) -> List.iter prepare_side_entry (Fastcmp.all_functions f)) modules;
+  List.iter prepare_value_call (Fastcmp.all_functions chunk);
+  List.iter (fun (_, f) -> List.iter prepare_value_call (Fastcmp.all_functions f)) modules;
   gen_function module_state chunk;
   while not (Queue.is_empty module_state.queue) do
     gen_function module_state (Queue.pop module_state.queue)

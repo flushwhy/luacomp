@@ -837,7 +837,7 @@ and func_value fn_state (f : func) =
       (fun i id ->
          let box = box_for_capture fn_state id in
          let p = reg fn_state in
-         ins fn_state "%s = getelementptr inbounds ptr, ptr %s, i64 %d" p clo (2 + i);
+         ins fn_state "%s = getelementptr inbounds ptr, ptr %s, i64 %d" p clo (4 + i);
          ins fn_state "store ptr %s, ptr %s" box p)
       f.upvals;
     let v = new_slot fn_state in

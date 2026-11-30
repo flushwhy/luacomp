@@ -735,17 +735,36 @@ FastCompare lr_lookup_fast(Closure *closure) {
   return NULL;
 }
 
+/* Constant no-upvalue closures can carry a fixed-arity entry next to their
+   generic body. The adapter consumes only the declared arguments; extra
+   arguments are ignored exactly as the generic body ignores them. Missing
+   arguments stay on the generic path because lr_arg supplies nil padding. */
+void lr_register_call(Closure *closure, int32_t arity, FixedCall call) {
+  if (!closure || !call || arity < 0) return;
+  closure->fixed_call = call;
+  closure->fixed_arity = arity;
+}
+
+static int32_t call_dispatch(const Value *f, Value *args, int32_t n, int named) {
+  if (f->tag == T_FUNC) {
+    Closure *closure = f->v.f;
+    if (closure->fixed_call && n >= closure->fixed_arity)
+      return closure->fixed_call(closure, args);
+    return closure->fn(closure, args, n);
+  }
+  return call_slow(f, args, n, named);
+}
+
 int32_t lr_calln(const Value *f, Value *args, int32_t n) {
   Site *saved = lr_site;
   lr_site = NULL;
-  int32_t r = f->tag == T_FUNC ? f->v.f->fn(f->v.f, args, n) : call_slow(f, args, n, 0);
+  int32_t r = call_dispatch(f, args, n, 0);
   lr_site = saved;
   return r;
 }
 
 int32_t lr_call(const Value *f, Value *args, int32_t n) {
-  if (f->tag == T_FUNC) return f->v.f->fn(f->v.f, args, n);
-  return call_slow(f, args, n, 1);
+  return call_dispatch(f, args, n, 1);
 }
 
 int32_t lr_call_ext(const Value *f, Value *fixed, int32_t k, const Value *extra, int32_t m) {
@@ -782,6 +801,8 @@ Closure *lr_closure_new(LFunc fn, int32_t nup) {
   Closure *c = gc_alloc(sizeof(Closure) + (size_t)nup * sizeof(Value *), K_CLOSURE);
   c->fn = fn;
   c->nup = nup;
+  c->fixed_call = NULL;
+  c->fixed_arity = 0;
   return c;
 }
 

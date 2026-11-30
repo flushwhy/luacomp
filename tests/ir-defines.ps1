@@ -119,6 +119,30 @@ foreach ($file in $files) {
     }
   }
 
+  if ($file.BaseName -eq "value_call_registry" -or $file.BaseName -eq "value_call_registry51" -or $file.BaseName -eq "dynamic_call_registry") {
+    $irText = $ir -join "`n"
+    if ($irText -notmatch 'define internal i32 @fx[0-9]+\(') {
+      Write-Host "FAIL  $($file.BaseName) missing fixed-arity call adapter"
+      $failures++
+    }
+    if ($irText -notmatch 'call void @lr_register_call') {
+      Write-Host "FAIL  $($file.BaseName) missing call adapter registration"
+      $failures++
+    }
+    if ($irText -notmatch 'call i32 @fv[0-9]+\(ptr %self') {
+      Write-Host "FAIL  $($file.BaseName) adapter does not call a fixed-arity entry"
+      $failures++
+    }
+    if ($irText -notmatch 'define internal i32 @fv[0-9]+\(') {
+      Write-Host "FAIL  $($file.BaseName) missing fixed-arity value entry"
+      $failures++
+    }
+    if ($irText -notmatch 'call i32 @lr_call') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical value call"
+      $failures++
+    }
+  }
+
   if ($file.BaseName -eq "static_value_call" -or $file.BaseName -eq "static_value_call51") {
     $irText = $ir -join "`n"
     if ($irText -notmatch 'call i32 @fv[0-9]+\(') {

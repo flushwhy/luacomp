@@ -2,7 +2,7 @@ open Frontend
 open Ast
 open Printf
 
-type fn_variant = Generic | Typed | TypedSide | FastCompare | ValueDirect
+type fn_variant = Generic | Typed | TypedSide | FastCompare | ValueDirect | ValueCallAdapter
 
 type modstate = {
   consts : Buffer.t;
@@ -16,6 +16,7 @@ type modstate = {
   emitted : (int * fn_variant, func) Hashtbl.t;
   symbol_owner : (string, int * fn_variant) Hashtbl.t;
   fast_names : (int, string) Hashtbl.t;
+  value_calls : (int, int * string) Hashtbl.t;
   bakes : (string, string) Hashtbl.t;
   modules : (string * func) list;
   love : bool;
@@ -63,12 +64,14 @@ let fname fid = if fid = 0 then "@lua_main" else sprintf "@f%d" fid
 let fast_symbol fid = sprintf "@fc%d" fid
 let typed_symbol fid = sprintf "@fd%d" fid
 let value_symbol fid = sprintf "@fv%d" fid
+let value_call_symbol fid = sprintf "@fx%d" fid
 
 let variant_symbol fid = function
   | Generic | Typed -> fname fid
   | TypedSide -> typed_symbol fid
   | FastCompare -> fast_symbol fid
   | ValueDirect -> value_symbol fid
+  | ValueCallAdapter -> value_call_symbol fid
 
 let variant_name = function
   | Generic -> "generic"
@@ -76,6 +79,7 @@ let variant_name = function
   | TypedSide -> "typed side entry"
   | FastCompare -> "fast comparison"
   | ValueDirect -> "fixed-arity value entry"
+  | ValueCallAdapter -> "fixed-arity call adapter"
 
 let variant_label (fid, variant) = sprintf "fid %d %s" fid (variant_name variant)
 
@@ -224,7 +228,7 @@ let key_const module_state s =
 let func_const module_state fid =
   if not (Hashtbl.mem module_state.fconsts fid) then begin
     Hashtbl.add module_state.fconsts fid ();
-    bprintf module_state.consts "@c%d = internal global { ptr, i64 } { ptr %s, i64 0 }\n" fid (fname fid);
+    bprintf module_state.consts "@c%d = internal global { ptr, i64, ptr, i64 } { ptr %s, i64 0, ptr null, i64 0 }\n" fid (fname fid);
     bprintf module_state.consts "@v%d = internal constant %%V { i64 6, i64 ptrtoint (ptr @c%d to i64) }\n" fid fid
   end;
   sprintf "@v%d" fid
@@ -327,7 +331,7 @@ let new_local fn_state id =
 
 let upval_ptr_raw fn_state idx =
   let p = reg fn_state and b = reg fn_state in
-  ins fn_state "%s = getelementptr inbounds ptr, ptr %%self, i64 %d" p (2 + idx);
+  ins fn_state "%s = getelementptr inbounds ptr, ptr %%self, i64 %d" p (4 + idx);
   ins fn_state "%s = load ptr, ptr %s" b p;
   b
 
