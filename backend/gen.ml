@@ -71,6 +71,22 @@ let numeric fn_state e =
   not (contains_global e) && match ty_of fn_state e with Infer.TInt | Infer.TFlt -> true | _ -> false
 let same_typed a b = (a = Infer.TInt && b = Infer.TInt) || (a = Infer.TFlt && b = Infer.TFlt)
 
+(* A typed signature guarantees exactly one scalar result. The arity check also
+   protects TypedSide entries, whose inference pass keeps signatures for escaped
+   functions without widening parameters at every call site. *)
+let typed_call_plan fn_state e =
+  match e with
+  | Call (f, args, l) ->
+    (match static_fid fn_state f with
+     | Some fid ->
+       (match static_call_sig fn_state.module_state fid with
+        | Some (param_types, return_type, _)
+          when List.length param_types = List.length args && List.for_all (numeric fn_state) args ->
+          Some (f, args, l, return_type)
+        | _ -> None)
+     | None -> None)
+  | _ -> None
+
 let new_i64_slot fn_state =
   let n = sprintf "%%q%d" (fresh fn_state) in
   bprintf fn_state.allocas "  %s = alloca i64, align 8\n" n;
@@ -683,26 +699,39 @@ and multi fn_state e =
   | Vararg -> { count = "%nva"; extra = "%va" }
   | _ -> { count = call_raw fn_state e; extra = "null" }
 
-and fill_args fn_state first fixed =
-  let k = List.length fixed + (if first = None then 0 else 1) in
-  let arr = alloc_array fn_state k in
+and fill_args_capacity fn_state first fixed capacity =
+  let arr = alloc_array fn_state capacity in
   let i = ref 0 in
   let put v = copy fn_state (elem fn_state arr !i) v; incr i in
   Option.iter put first;
   List.iter (fun e -> put (expr fn_state e)) fixed;
+  (arr, !i)
+
+and fill_args fn_state first fixed =
+  let k = List.length fixed + (if first = None then 0 else 1) in
+  let arr, _ = fill_args_capacity fn_state first fixed k in
   (arr, k)
 
 and call_with fn_state callee first args line desc =
   let fixed, last = split_multi args in
-  let arr, k = fill_args fn_state first fixed in
+  let flat = match last with Some e -> typed_call_plan fn_state e | None -> None in
+  let base = List.length fixed + (if first = None then 0 else 1) in
+  let capacity = base + (match flat with None -> 0 | Some _ -> 1) in
+  let arr, used = fill_args_capacity fn_state first fixed capacity in
   set_site fn_state line desc None;
   let n = reg fn_state in
-  (match last with
-   | None -> ins fn_state "%s = call i32 @lr_call(ptr %s, ptr %s, i32 %d)" n callee arr k
-   | Some m ->
-     let multi_result = multi fn_state m in
-     ins fn_state "%s = call i32 @lr_call_ext(ptr %s, ptr %s, i32 %d, ptr %s, i32 %s)"
-       n callee arr k multi_result.extra multi_result.count);
+  (match flat with
+   | Some (f, flat_args, l, return_type) ->
+     let r, _ = typed_call fn_state f flat_args l in
+     copy fn_state (elem fn_state arr used) (box_typed fn_state return_type r);
+     ins fn_state "%s = call i32 @lr_call(ptr %s, ptr %s, i32 %d)" n callee arr (used + 1)
+   | None ->
+     (match last with
+      | None -> ins fn_state "%s = call i32 @lr_call(ptr %s, ptr %s, i32 %d)" n callee arr used
+      | Some m ->
+        let multi_result = multi fn_state m in
+        ins fn_state "%s = call i32 @lr_call_ext(ptr %s, ptr %s, i32 %d, ptr %s, i32 %s)"
+          n callee arr used multi_result.extra multi_result.count));
   n
 
 and fill_scalar_args fn_state args =
@@ -729,14 +758,35 @@ and typed_field_call fn_state obj key field_line args call_line =
   result_count
 
 and typed_static_call fn_state e =
-  match e with
-  | Call (f, args, l)
-    when (match static_fid fn_state f with
-          | Some fid -> static_call_sig fn_state.module_state fid <> None
-          | None -> false)
-         && List.for_all (numeric fn_state) args ->
-    Some (typed_call fn_state f args l)
-  | _ -> None
+  match typed_call_plan fn_state e with
+  | Some (f, args, l, _) -> Some (typed_call fn_state f args l)
+  | None -> None
+
+(* Static calls with a trailing single-result call place that scalar directly
+   in the argument array. The canonical lr_call_ext path is still used for
+   varargs and calls whose result count is not statically known. *)
+and static_call_with_flat fn_state f fid args l =
+  let fixed, last = split_multi args in
+  let flat = match last with Some e -> typed_call_plan fn_state e | None -> None in
+  let capacity = List.length fixed + (match flat with None -> 0 | Some _ -> 1) in
+  let arr, used = fill_args_capacity fn_state None fixed capacity in
+  (match flat with
+   | Some (flat_f, flat_args, flat_l, return_type) ->
+     let r, _ = typed_call fn_state flat_f flat_args flat_l in
+     copy fn_state (elem fn_state arr used) (box_typed fn_state return_type r)
+   | None -> ());
+  match static_value_sig fn_state.module_state fid with
+  | Some (arity, symbol) when arity = capacity ->
+    let slots = List.init capacity (fun i -> elem fn_state arr i) in
+    set_site fn_state l (describe f) None;
+    let n = reg fn_state in
+    ins fn_state "%s = call i32 %s(ptr %s%s)" n symbol (func_closure fn_state fid)
+      (String.concat "" (List.map (fun slot -> ", ptr " ^ slot) slots));
+    n
+  | _ ->
+    let n = reg fn_state in
+    ins fn_state "%s = call i32 %s(ptr %s, ptr %s, i32 %d)" n (fname fid) (func_closure fn_state fid) arr capacity;
+    n
 
 and call_raw fn_state e =
   match typed_static_call fn_state e with
@@ -755,20 +805,14 @@ and call_raw fn_state e =
            typed_field_call fn_state obj key field_line fixed call_line
          | _ ->
            (match static_fid fn_state f with
-            | Some fid when snd (split_multi args) = None ->
-              (match static_value_sig fn_state.module_state fid with
-               | Some (arity, symbol) when arity = List.length args ->
-                 let slots = List.map (expr fn_state) args in
-                 set_site fn_state l (describe f) None;
-                 let n = reg fn_state in
-                 ins fn_state "%s = call i32 %s(ptr %s%s)" n symbol (func_closure fn_state fid)
-                   (String.concat "" (List.map (fun slot -> ", ptr " ^ slot) slots));
-                 n
-               | _ ->
-                 let arr, k = fill_args fn_state None args in
-                 let n = reg fn_state in
-                 ins fn_state "%s = call i32 %s(ptr %s, ptr %s, i32 %d)" n (fname fid) (func_closure fn_state fid) arr k;
-                 n)
+            | Some fid ->
+              (match snd (split_multi args) with
+               | None -> static_call_with_flat fn_state f fid args l
+               | Some e ->
+                 (match typed_call_plan fn_state e with
+                  | Some _ -> static_call_with_flat fn_state f fid args l
+                  | None ->
+                    let callee = expr fn_state f in call_with fn_state callee None args l (describe f)))
             | _ -> let callee = expr fn_state f in call_with fn_state callee None args l (describe f)))
      | MethCall (o, name, args, l) ->
        let obj = expr fn_state o in

@@ -1,0 +1,11 @@
+sink	static	7	6
+outer	direct	8
+sink	dynamic	8	10
+sink	field	9	12
+escaped	14
+varargs	va	3	1	2	3
+varargs	va2	2	16	9
+sink	multi	10	1
+two	3
+two_extra	3
+two_short	false	string

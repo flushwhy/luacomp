@@ -87,6 +87,38 @@ foreach ($file in $files) {
     }
   }
 
+  if ($file.BaseName -eq "trailing_single_call" -or $file.BaseName -eq "trailing_single_call51") {
+    $irText = $ir -join "`n"
+    if ($irText -notmatch 'call (i64|double) @fd[0-9]+\(') {
+      Write-Host "FAIL  $($file.BaseName) missing typed side trailing call"
+      $failures++
+    }
+    if ($irText -notmatch 'call i32 @fv[0-9]+\(') {
+      Write-Host "FAIL  $($file.BaseName) missing fixed-arity outer call"
+      $failures++
+    }
+    if ($irText -notmatch 'call i32 @lr_call_ext') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical multi-return fallback"
+      $failures++
+    }
+  }
+
+  if ($file.BaseName -eq "trailing_call") {
+    $irText = $ir -join "`n"
+    if ($irText -notmatch 'call i32 @fv[0-9]+\(') {
+      Write-Host "FAIL  $($file.BaseName) missing fixed-arity outer call"
+      $failures++
+    }
+    if ($irText -notmatch 'call (i64|double) @f[0-9]+\(') {
+      Write-Host "FAIL  $($file.BaseName) missing typed trailing call"
+      $failures++
+    }
+    if ($irText -match 'call i32 @lr_call_ext') {
+      Write-Host "FAIL  $($file.BaseName) still uses lr_call_ext for a single result"
+      $failures++
+    }
+  }
+
   if ($file.BaseName -eq "static_value_call" -or $file.BaseName -eq "static_value_call51") {
     $irText = $ir -join "`n"
     if ($irText -notmatch 'call i32 @fv[0-9]+\(') {
