@@ -75,6 +75,18 @@ foreach ($file in $files) {
     }
   }
 
+  if ($file.BaseName -eq "len_expr_fastpath" -or $file.BaseName -eq "len_expr_fastpath51") {
+    $irText = $ir -join "`n"
+    if ($irText -notmatch 'call i64 @lr_len_i') {
+      Write-Host "FAIL  $($file.BaseName) missing raw #table fast path"
+      $failures++
+    }
+    if ($irText -notmatch 'call void @lr_len') {
+      Write-Host "FAIL  $($file.BaseName) missing canonical # fallback"
+      $failures++
+    }
+  }
+
   if ($file.BaseName -eq "field_call_scalars" -or $file.BaseName -eq "field_call_scalars51") {
     $irText = $ir -join "`n"
     $directScalarStore = 'getelementptr inbounds %V, ptr %a\d+, i64 \d+\r?\n' +

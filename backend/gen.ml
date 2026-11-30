@@ -152,11 +152,31 @@ let rec expr fn_state (e : expr) : string =
        set_tagged fn_state v 5 "ptr" t;
        v
      | _ -> table_ctor fn_state fields)
+  | Un (Len, a, l) ->
+    let obj = expr fn_state a in
+    let r = new_slot fn_state in
+    set_site fn_state l (describe a) None;
+    let n = fresh fn_state in
+    let tab = sprintf "LenTab%d" n in
+    let fast = sprintf "LenFast%d" n in
+    let slow = sprintf "LenSlow%d" n in
+    let join = sprintf "LenJoin%d" n in
+    ignore (plain_table_check fn_state obj tab fast slow);
+    label fn_state fast;
+    let len = reg fn_state in
+    ins fn_state "%s = call i64 @lr_len_i(ptr %s)" len obj;
+    set_tagged fn_state r 2 "i64" len;
+    term fn_state "br label %%%s" join;
+    label fn_state slow;
+    ins fn_state "call void @lr_len(ptr %s, ptr %s)" r obj;
+    term fn_state "br label %%%s" join;
+    label fn_state join;
+    r
   | Un (op, a, l) ->
     let x = expr fn_state a in
     let r = new_slot fn_state in
     set_site fn_state l (describe a) None;
-    let f = match op with Neg -> "lr_neg" | Not -> "lr_not" | Len -> "lr_len" | BNot -> "lr_bnot" in
+    let f = match op with Neg -> "lr_neg" | Not -> "lr_not" | BNot -> "lr_bnot" in
     ins fn_state "call void @%s(ptr %s, ptr %s)" f r x;
     r
   | Bin ((And | Or) as op, a, b, _) -> short_circuit fn_state op a b
