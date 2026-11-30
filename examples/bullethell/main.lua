@@ -9,6 +9,7 @@ local WORLD = MAP * TILE
 local TAU = math.pi * 2
 local MAX_ZOMBIES = 90
 local MAX_BULLETS = 400
+local MAX_ENEMY_SHOTS = 160
 local MAX_PICKUPS = 80
 local g = love.graphics
 local atan2 = math.atan2 or math.atan
@@ -27,11 +28,13 @@ local pickup_colors = {
   rapid = { 0.35, 0.85, 1.0 },
   spread = { 0.85, 0.55, 1.0 },
   damage = { 1.0, 0.45, 0.35 },
+  pierce = { 0.95, 0.78, 1.0 },
 }
 
 local player = {}
-local bullets, zombies, pickups, sparks = {}, {}, {}, {}
+local bullets, enemy_shots, zombies, pickups, sparks = {}, {}, {}, {}, {}
 local buildings, solid = {}, {}
+local next_zombie_id = 1
 local fonts = {}
 local seed = 7654321
 local run_seed = 20261129
@@ -148,10 +151,11 @@ local function generate_world(world_seed)
     local x, y = random_road_point(rng)
     local roll = rng()
     local kind = "ammo"
-    if roll > 0.80 then kind = "health"
-    elseif roll > 0.66 then kind = "rapid"
-    elseif roll > 0.53 then kind = "spread"
-    elseif roll > 0.40 then kind = "damage" end
+    if roll > 0.86 then kind = "health"
+    elseif roll > 0.72 then kind = "rapid"
+    elseif roll > 0.58 then kind = "spread"
+    elseif roll > 0.44 then kind = "damage"
+    elseif roll > 0.30 then kind = "pierce" end
     add_supply(x, y, kind)
   end
 end
@@ -186,12 +190,20 @@ local function spawn_zombie()
   local tier = math.min(wave, 40)
   local kind, hp, speed, damage, radius, hue = "walker",
     2 + math.floor(tier / 4), 46 + tier * 0.8, 8 + math.floor(tier / 5), 11, 2
-  if wave >= 5 and roll > 0.88 then
+  if wave >= 6 and roll > 0.92 then
+    kind, hp, speed, damage, radius, hue = "spitter",
+      3 + math.floor(tier / 5), 52 + tier * 0.6,
+      8 + math.floor(tier / 6), 12, 5
+  elseif wave >= 5 and roll > 0.84 then
     kind, hp, speed, damage, radius, hue = "brute",
       8 + tier, 32 + tier * 0.5, 18 + math.floor(tier / 4), 16, 4
-  elseif wave >= 3 and roll > 0.62 then
+  elseif wave >= 3 and roll > 0.68 then
     kind, hp, speed, damage, radius, hue = "runner",
       2 + math.floor(tier / 6), 78 + tier * 1.1, 7 + math.floor(tier / 6), 9, 1
+  elseif wave >= 2 and roll > 0.56 then
+    kind, hp, speed, damage, radius, hue = "crawler",
+      1 + math.floor(tier / 8), 105 + tier * 1.4,
+      6 + math.floor(tier / 8), 8, 3
   end
 
   local x, y = WORLD / 2, WORLD / 2
@@ -202,13 +214,15 @@ local function spawn_zombie()
   end
 
   local zombie = {
+    id = next_zombie_id,
     x = x, y = y, kind = kind,
     hp = hp, max_hp = hp,
     speed = speed, damage = damage,
     r = radius, hue = hue,
     score = 40 + tier * 8,
-    attack = 0, angle = 0,
+    attack = 0, shoot = 1, angle = 0,
   }
+  next_zombie_id = next_zombie_id + 1
   zombies[#zombies + 1] = zombie
   return zombie
 end
@@ -232,6 +246,17 @@ local function add_bullet(x, y, angle, speed, damage)
     vx = math.cos(angle) * speed,
     vy = math.sin(angle) * speed,
     life = 1.3, dmg = damage, r = 3,
+    pierce = player.pierce or 0, last_id = 0,
+  }
+end
+
+local function add_enemy_shot(x, y, angle, speed)
+  if #enemy_shots >= MAX_ENEMY_SHOTS then return end
+  enemy_shots[#enemy_shots + 1] = {
+    x = x, y = y,
+    vx = math.cos(angle) * speed,
+    vy = math.sin(angle) * speed,
+    life = 2.4, r = 4, dmg = 8 + math.min(wave, 40),
   }
 end
 
@@ -311,6 +336,7 @@ local function update_zombies(dt)
   for i = #zombies, 1, -1 do
     local z = zombies[i]
     z.attack = math.max(0, z.attack - dt)
+    z.shoot = math.max(0, (z.shoot or 0) - dt)
     if z.hp <= 0 then
       zombies[i] = zombies[#zombies]
       zombies[#zombies] = nil
@@ -343,6 +369,10 @@ local function update_zombies(dt)
         hurt_player(z.damage)
         z.attack = 0.8
       end
+      if z.kind == "spitter" and z.shoot <= 0 and d2 < 420 * 420 then
+        add_enemy_shot(z.x, z.y, z.angle, 190 + math.min(wave, 40) * 2)
+        z.shoot = math.max(1.2, 2.4 - wave * 0.04)
+      end
     end
   end
 end
@@ -353,8 +383,8 @@ local function drop_pickup(x, y)
   if roll < 0.64 then kind = "ammo"
   elseif roll < 0.90 then kind = "health"
   else
-    local upgrades = { "rapid", "spread", "damage" }
-    kind = upgrades[math.floor(rand() * 3) + 1]
+    local upgrades = { "rapid", "spread", "damage", "pierce" }
+    kind = upgrades[math.floor(rand() * 4) + 1]
   end
   if #pickups >= MAX_PICKUPS then return end
   pickups[#pickups + 1] = {
@@ -386,12 +416,18 @@ local function update_bullets(dt)
       for j = #zombies, 1, -1 do
         local z = zombies[j]
         local radius = z.r + b.r
-        if dist2(b.x, b.y, z.x, z.y) < radius * radius then
+        if z.id ~= b.last_id
+            and dist2(b.x, b.y, z.x, z.y) < radius * radius then
           z.hp = z.hp - b.dmg
           add_sparks(b.x, b.y, 1, 0.85, 0.4, 3)
-          dead = true
+          b.last_id = z.id
           if z.hp <= 0 then kill_zombie(j) end
-          break
+          if b.pierce > 0 then
+            b.pierce = b.pierce - 1
+          else
+            dead = true
+            break
+          end
         end
       end
     end
@@ -399,6 +435,30 @@ local function update_bullets(dt)
     if dead then
       bullets[i] = bullets[#bullets]
       bullets[#bullets] = nil
+    end
+  end
+end
+
+local function update_enemy_shots(dt)
+  for i = #enemy_shots, 1, -1 do
+    local shot = enemy_shots[i]
+    shot.x = shot.x + shot.vx * dt
+    shot.y = shot.y + shot.vy * dt
+    shot.life = shot.life - dt
+
+    local dead = shot.life <= 0 or blocked(shot.x, shot.y)
+    if shot.x < 0 or shot.y < 0 or shot.x > WORLD or shot.y > WORLD then
+      dead = true
+    end
+    if not dead and dist2(shot.x, shot.y, player.x, player.y)
+        < (shot.r + player.r) * (shot.r + player.r) then
+      hurt_player(shot.dmg)
+      dead = true
+    end
+
+    if dead then
+      enemy_shots[i] = enemy_shots[#enemy_shots]
+      enemy_shots[#enemy_shots] = nil
     end
   end
 end
@@ -415,6 +475,8 @@ local function apply_pickup(pickup)
     player.spread = math.min(2, player.spread + 1)
   elseif kind == "damage" then
     player.damage = math.min(3, player.damage + 1)
+  elseif kind == "pierce" then
+    player.pierce = math.min(3, (player.pierce or 0) + 1)
   end
   add_sparks(pickup.x, pickup.y, 1, 0.9, 0.4, 5)
 end
@@ -458,11 +520,12 @@ local function restart(seed_override)
   player.r = 12
   player.angle = -math.pi / 2
   player.hp, player.ammo = 100, 150
-  player.rapid, player.spread, player.damage = 0, 0, 0
+  player.rapid, player.spread, player.damage, player.pierce = 0, 0, 0, 0
   player.cooldown, player.invuln, player.t = 0, 1, 0
   player.walk, player.moving = 0, false
+  next_zombie_id = 1
 
-  bullets, zombies, pickups, sparks = {}, {}, {}, {}
+  bullets, enemy_shots, zombies, pickups, sparks = {}, {}, {}, {}, {}
   score, banner, shake = 0, 0, 0
   paused, state = false, "play"
 
@@ -518,11 +581,12 @@ local function run_selftest()
     update_wave(1 / 60)
     update_zombies(1 / 60)
     update_bullets(1 / 60)
+    update_enemy_shots(1 / 60)
     update_pickups(1 / 60)
   end
   expect(#zombies <= MAX_ZOMBIES, "late waves stay bounded")
-  expect(#bullets < MAX_BULLETS and #pickups < MAX_PICKUPS,
-    "bullets and pickups stay bounded")
+  expect(#bullets < MAX_BULLETS and #enemy_shots <= MAX_ENEMY_SHOTS
+    and #pickups < MAX_PICKUPS, "bullets, enemy shots, and pickups stay bounded")
 
   restart(20261129)
   player.ammo = 10
@@ -535,6 +599,23 @@ local function run_selftest()
   update_pickups(1 / 60)
   expect(player.hp > 50 and #pickups == 0, "health pickup heals")
 
+  player.pierce = 0
+  pickups = { { x = player.x, y = player.y, kind = "pierce", life = 20, phase = 0 } }
+  update_pickups(1 / 60)
+  expect((player.pierce or 0) == 1 and #pickups == 0, "pierce pickup upgrades bullets")
+
+  restart(20261129)
+  player.invuln = 100
+  zombies = { {
+    id = 999, x = player.x, y = player.y, kind = "spitter", hp = 10,
+    speed = 0, damage = 5, r = 12, hue = 5, score = 0,
+    attack = 0, shoot = 0, angle = 0,
+  } }
+  update_zombies(1 / 60)
+  expect(#enemy_shots == 1, "spitters fire ranged shots")
+  for _ = 1, 200 do add_enemy_shot(player.x, player.y, 0, 100) end
+  expect(#enemy_shots <= MAX_ENEMY_SHOTS, "enemy shots stay capped")
+
   restart(20261129)
   collectgarbage()
   local baseline = collectgarbage("count")
@@ -545,6 +626,7 @@ local function run_selftest()
     for _ = 1, 30 do
       update_zombies(1 / 60)
       update_bullets(1 / 60)
+      update_enemy_shots(1 / 60)
     end
   end
   restart(20261129)
@@ -582,6 +664,7 @@ function love.update(dt)
   update_wave(dt)
   update_zombies(dt)
   update_bullets(dt)
+  update_enemy_shots(dt)
   update_pickups(dt)
   update_camera()
 end
@@ -656,6 +739,19 @@ local function draw_bullets()
   end
 end
 
+local function draw_enemy_shots()
+  g.setBlendMode("add")
+  for _, shot in ipairs(enemy_shots) do
+    g.setColor(1, 0.20, 0.45, 0.30)
+    g.circle("fill", shot.x, shot.y, shot.r * 2.2)
+  end
+  g.setBlendMode("alpha")
+  g.setColor(1, 0.35, 0.55)
+  for _, shot in ipairs(enemy_shots) do
+    g.circle("fill", shot.x, shot.y, shot.r)
+  end
+end
+
 local function draw_zombie(z)
   local color = palette[z.hue]
   g.setColor(0, 0, 0, 0.3)
@@ -671,6 +767,12 @@ local function draw_zombie(z)
     g.setColor(1, 0.75, 0.4)
     g.rectangle("line", z.x - z.r - 2, z.y - z.r - 2,
       z.r * 2 + 4, z.r * 2 + 4)
+  elseif z.kind == "spitter" then
+    g.setColor(1, 0.25, 0.55)
+    g.circle("line", z.x, z.y, z.r + 3)
+  elseif z.kind == "crawler" then
+    g.setColor(0.45, 1, 0.65)
+    g.rectangle("line", z.x - z.r - 1, z.y - 2, z.r * 2 + 2, 4)
   end
 end
 
@@ -722,6 +824,35 @@ local function draw_sparks()
   end
 end
 
+local function draw_minimap()
+  local size = 112
+  local ox, oy = W - size - 16, H - size - 16
+  local scale = size / WORLD
+
+  g.setColor(0.01, 0.02, 0.04, 0.82)
+  g.rectangle("fill", ox - 2, oy - 2, size + 4, size + 4)
+  for _, b in ipairs(buildings) do
+    local color = palette[b.hue]
+    g.setColor(color[1] * 0.55, color[2] * 0.55, color[3] * 0.55, 0.8)
+    g.rectangle("fill", ox + b.x * scale, oy + b.y * scale,
+      b.w * scale, b.h * scale)
+  end
+  for _, pickup in ipairs(pickups) do
+    local color = pickup_colors[pickup.kind]
+    g.setColor(color[1], color[2], color[3])
+    g.rectangle("fill", ox + pickup.x * scale - 1, oy + pickup.y * scale - 1, 2, 2)
+  end
+  for _, z in ipairs(zombies) do
+    local color = palette[z.hue]
+    g.setColor(color[1], color[2], color[3])
+    g.rectangle("fill", ox + z.x * scale - 1, oy + z.y * scale - 1, 2, 2)
+  end
+  g.setColor(0.55, 0.75, 1, 0.75)
+  g.rectangle("line", ox + cam_x * scale, oy + cam_y * scale, W * scale, H * scale)
+  g.setColor(0.25, 0.85, 1)
+  g.circle("fill", ox + player.x * scale, oy + player.y * scale, 2.5)
+end
+
 local function draw_hud()
   g.setFont(fonts.mid)
   g.setColor(1, 1, 1)
@@ -741,7 +872,8 @@ local function draw_hud()
   g.print(string.format("HP %d", player.hp), 204, 90)
 
   g.print("RAPID " .. player.rapid .. "/3   SPREAD " .. player.spread
-    .. "/2   DMG " .. player.damage .. "/3", 16, 110)
+    .. "/2   DMG " .. player.damage .. "/3   PIERCE " .. (player.pierce or 0) .. "/3",
+    16, 110)
   g.print("arrows move   Z fire   shift steady   P pause   R restart", 16, 570)
 
   if banner > 0 then
@@ -769,12 +901,14 @@ function love.draw()
   draw_world()
   draw_pickups()
   draw_bullets()
+  draw_enemy_shots()
   for _, z in ipairs(zombies) do draw_zombie(z) end
   if state == "play" then draw_player() end
   draw_sparks()
   g.pop()
 
   draw_hud()
+  draw_minimap()
   if state == "gameover" then
     draw_overlay("LAST BLOCK LOST", "score " .. score .. "   -   press R to restart")
   elseif paused then

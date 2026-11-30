@@ -138,7 +138,7 @@ A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve 
 
 ## Tests
 
-Run `tests\run.ps1` on Windows or `make test` on Linux. That runs 51 small programs. The long-standing `meta` and `typed` failures are fixed.
+Run `tests\run.ps1` on Windows or `make test` on Linux. That runs 53 small programs. The long-standing `meta` and `typed` failures are fixed.
 
 For opt-in AddressSanitizer/UndefinedBehaviorSanitizer checks of the runtime, run `tests\asan.ps1` on Windows. Windows ASan does not provide leak detection; see `docs\MEMORY_TESTING.md` for Linux LeakSanitizer commands and coverage details.
 

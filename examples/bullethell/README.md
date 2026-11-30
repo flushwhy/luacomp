@@ -8,8 +8,10 @@ to survive longer and raise the score.
 The blocky spacewalker from the old example is now a ground-level survivor with
 a top-down view. Movement stays smooth rather than snapping to a grid, and
 buildings block both the player and the zombies. Ammo, health, rapid fire,
-spread shot, and damage pickups replace the old coin shop and sentries. Zombies
-drop supplies too.
+spread shot, damage, and piercing-shot pickups replace the old coin shop and
+sentries. Zombies drop supplies too. Later waves add fast crawlers, armored
+brutes, and spitters that fire ranged shots; a corner minimap tracks the town,
+supplies, and threats.
 
 Controls:
 
@@ -36,5 +38,6 @@ Headless self-check:
 
     BULLETHELL_SELFTEST=1 LOVE_FRAMES=1 examples/bin/bullethell
 
-It prints `SELFTEST OK` when the seeded town, wave spawns, pickups, collision
-bounds, and restart memory checks pass.
+It prints `SELFTEST OK` when the seeded town, wave spawns, pickups, piercing
+upgrades, spitter shots, collision bounds, list caps, and restart memory checks
+pass.
