@@ -18,12 +18,12 @@ foreach ($f in $files) {
   else { Write-Host "FAIL  $name"; $fail++ }
 }
 # Spaceforge asset regression. The build script must stage PNGs under
-# examples/bin/spaceforge/assets, and the loader must find them when the
+# examples/bin/assets/spaceforge, and the loader must find them when the
 # executable is started from examples/bin or from the repository root.
 $exampleBin = Join-Path $root "examples\bin"
-$stagedAssets = Join-Path (Join-Path $exampleBin "spaceforge") "assets"
+$stagedAssets = Join-Path (Join-Path $exampleBin "assets") "spaceforge"
 Remove-Item -Recurse -Force $stagedAssets -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force (Join-Path $exampleBin "assets") -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force (Join-Path (Join-Path $exampleBin "spaceforge") "assets") -ErrorAction SilentlyContinue
 & (Join-Path $root "examples\build.ps1")
 $examplesBuilt = $LASTEXITCODE -eq 0
 if (-not $examplesBuilt) {

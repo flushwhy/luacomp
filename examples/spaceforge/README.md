@@ -15,7 +15,7 @@ Or with real LÖVE 11.x:
 
     love .
 
-The loader checks `assets/...`, `spaceforge/assets/...`, and `examples/spaceforge/assets/...`, so it works from the source folder, `examples/bin`, or the repo root. `examples/build.ps1` and `examples/build.sh` copy the PNGs into `examples/bin/spaceforge/assets`.
+The loader checks `assets/...`, `assets/spaceforge/...`, `examples/bin/assets/spaceforge/...`, and `examples/spaceforge/assets/...`, so it works from the source folder, `examples/bin`, or the repo root. `examples/build.ps1` and `examples/build.sh` copy the PNGs into `examples/bin/assets/spaceforge`.
 
 ## Controls
 

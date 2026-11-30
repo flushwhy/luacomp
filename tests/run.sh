@@ -38,11 +38,11 @@ if [ -z "$SKIP_LOVE" ] && [ -f tests/audio/main.lua ]; then
   fi
 fi
 # Spaceforge asset regression. The build script must stage PNGs under
-# examples/bin/spaceforge/assets, and the loader must find them when the
+# examples/bin/assets/spaceforge, and the loader must find them when the
 # executable is started from examples/bin or from the repository root.
 if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
   example_bin="$(pwd)/examples/bin"
-  staged="$example_bin/spaceforge/assets"
+  staged="$example_bin/assets/spaceforge"
   rm -rf "$staged" "$example_bin/assets"
   examples_ok=0
   if ! examples/build.sh > "$tmp/examples-build.txt" 2>&1; then

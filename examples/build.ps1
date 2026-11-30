@@ -41,10 +41,11 @@ foreach ($name in $targets) {
   & $luacomp @cmdArgs
   if ($LASTEXITCODE -ne 0) { Write-Host "FAILED  $name"; $failed = 1; break }
 
-  # Stage runtime assets beside the executable so examples/bin is runnable.
+  # Stage runtime assets in a shared namespace. A per-executable directory
+  # would collide with the extensionless Linux binary of the same name.
   $sourceAssets = Join-Path (Join-Path $examples $name) "assets"
   if (Test-Path $sourceAssets) {
-    $targetAssets = Join-Path (Join-Path $out $name) "assets"
+    $targetAssets = Join-Path (Join-Path $out "assets") $name
     New-Item -ItemType Directory -Force $targetAssets | Out-Null
     Copy-Item -Recurse -Force (Join-Path $sourceAssets "*") $targetAssets
   }

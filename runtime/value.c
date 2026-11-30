@@ -177,7 +177,8 @@ LStr *str_cstr(const char *s) { return str_new(s, strlen(s)); }
 int lr_fmt_num(char *buf, size_t cap, const Value *v) {
   if (v->tag == T_INT) return snprintf(buf, cap, "%lld", (long long)v->v.i);
   double d = v->v.d;
-  if (d != d) return snprintf(buf, cap, "%s", signbit(d) ? "-nan" : "nan");
+  /* NaN has no meaningful sign; keep output stable across libm platforms. */
+  if (d != d) return snprintf(buf, cap, "nan");
   if (isinf(d)) return snprintf(buf, cap, "%s", d < 0 ? "-inf" : "inf");
   int n = snprintf(buf, cap, "%.14g", d);
 #if !LUA51

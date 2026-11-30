@@ -48,10 +48,11 @@ for name in $targets; do
     exit 1
   fi
 
-  # Stage runtime assets beside the executable so examples/bin is runnable.
+  # Stage runtime assets in a shared namespace. A per-executable directory
+  # would collide with the extensionless Linux binary of the same name.
   src_assets="$examples/$name/assets"
   if [ -d "$src_assets" ]; then
-    dest_assets="$out/$name/assets"
+    dest_assets="$out/assets/$name"
     mkdir -p "$dest_assets"
     cp -R "$src_assets"/. "$dest_assets"/
   fi

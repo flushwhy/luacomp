@@ -5,7 +5,9 @@ local function load_image(name)
   local paths = {
     "assets/" .. name,
     "spaceforge/assets/" .. name,
-    "examples/spaceforge/assets/" .. name
+    "assets/spaceforge/" .. name,
+    "examples/spaceforge/assets/" .. name,
+    "examples/bin/assets/spaceforge/" .. name
   }
   for _, path in ipairs(paths) do
     if love.filesystem.exists(path) then return g.newImage(path) end

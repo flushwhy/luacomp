@@ -66,7 +66,7 @@ For headless testing, set the same variables on Linux or Windows. On Windows any
 
 ## Command line examples
 
-To build the configured examples, including the LÖVE games, run `examples\build.bat` or `examples\build.ps1` on Windows, or `sh examples/build.sh` on Linux and macOS. Executables land in `examples/bin/`, and any example assets are staged under `examples/bin/<name>/assets/`. The example list and any extra `luacomp` flags live in `examples/build.conf`. The LÖVE games are `starfall`, `spaceforge`, `lumen`, `starforge` (endless forge waves), and `bullethell` (Last Block, a seeded top-down town survival game). Both newer games have headless self-checks:
+To build the configured examples, including the LÖVE games, run `examples\build.bat` or `examples\build.ps1` on Windows, or `sh examples/build.sh` on Linux and macOS. Executables land in `examples/bin/`, and any example assets are staged under `examples/bin/assets/<name>/` so they do not collide with extensionless Linux binaries. The example list and any extra `luacomp` flags live in `examples/build.conf`. The LÖVE games are `starfall`, `spaceforge`, `lumen`, `starforge` (endless forge waves), and `bullethell` (Last Block, a seeded top-down town survival game). Both newer games have headless self-checks:
 
     STARFORGE_SELFTEST=1 LOVE_FRAMES=1 examples/bin/starforge
     BULLETHELL_SELFTEST=1 LOVE_FRAMES=1 examples/bin/bullethell
