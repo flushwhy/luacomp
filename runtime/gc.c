@@ -1,5 +1,15 @@
 #include "lr.h"
 
+#if defined(__has_include)
+#  if __has_include(<valgrind/memcheck.h>)
+#    include <valgrind/memcheck.h>
+#    define LR_HAVE_VALGRIND_CLIENT 1
+#  endif
+#endif
+#ifndef LR_HAVE_VALGRIND_CLIENT
+#  define VALGRIND_MAKE_MEM_DEFINED(addr, len) ((void)0)
+#endif
+
 typedef struct GCHdr {
   struct GCHdr *next;
   uint16_t kind;
@@ -109,7 +119,9 @@ static void mark_val(const Value *v) { if (v->tag >= T_STR) mark_ptr(v->v.p); }
 
 static void LR_NO_ASAN scan_range(void *lo, void *hi) {
   char *q = (char *)((uintptr_t)lo & ~(uintptr_t)7);
-  for (; q + sizeof(void *) <= (char *)hi; q += sizeof(void *)) mark_ptr(*(void **)q);
+  char *end = (char *)hi;
+  if (end > q) VALGRIND_MAKE_MEM_DEFINED(q, (size_t)(end - q));
+  for (; q + sizeof(void *) <= end; q += sizeof(void *)) mark_ptr(*(void **)q);
 }
 
 static void mark_table(Table *t) {

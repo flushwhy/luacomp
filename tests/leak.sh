@@ -48,7 +48,9 @@ pass=0
 fail=0
 
 normalize_output() {
-  sed 's/kb=[0-9][0-9]*/kb=<n>/' "$1" | sed '/^[[:space:]]*$/d' > "$2"
+  sed -e 's/kb=[0-9][0-9]*/kb=<n>/' \
+      -e '/^==[0-9][0-9]*==/d' \
+      -e '/^[[:space:]]*$/d' "$1" > "$2"
 }
 
 find_leak_lines() {

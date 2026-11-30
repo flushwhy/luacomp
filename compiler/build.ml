@@ -86,7 +86,15 @@ let sanitizers () =
 
 let sanitize_flags names =
   if names = [] then []
-  else "-g" :: "-fno-omit-frame-pointer" :: List.map (fun name -> "-fsanitize=" ^ name) names
+  else
+    let flags =
+      "-g" :: "-fno-omit-frame-pointer" :: List.map (fun name -> "-fsanitize=" ^ name) names
+    in
+    (* The conservative GC scans stack words between a probe and the stack
+       base. ASan's fake stack would put the probe in a different mapping. *)
+    if List.mem "address" names then
+      flags @ [ "-fsanitize-address-use-after-return=never" ]
+    else flags
 
 (* ---------- small helpers ---------- *)
 

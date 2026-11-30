@@ -350,6 +350,7 @@ int main(int argc, char **argv) {
   Value at = tab_v(argt);
   table_setstr(lr_G, str_cstr("arg"), &at);
   lua_main(NULL, vals, argc > 0 ? argc - 1 : 0);
+  free(vals);
 #ifdef LR_LOVE
   lr_love_run();
 #endif

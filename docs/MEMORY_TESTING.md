@@ -58,9 +58,16 @@ when a sanitizer is active.
 
 The garbage collector uses conservative stack scanning, which intentionally
 reads pointer-sized stack words, including ASan stack redzones. `scan_range` in
-`runtime/gc.c` is marked `no_sanitize("address")` for that reason. Do not remove
-that attribute without replacing the scanner with one that respects ASan's stack
-layout.
+`runtime/gc.c` is marked `no_sanitize("address")` for that reason. Sanitizer
+builds also pass `-fsanitize-address-use-after-return=never`: ASan's default fake
+stack puts the GC probe in a different mapping from the stack base and makes the
+probe-to-base scan cross unmapped memory. Do not remove either protection
+without replacing the scanner with one that respects ASan's stack layout.
+
+Under Valgrind, `scan_range` marks the scanned range defined with
+`VALGRIND_MAKE_MEM_DEFINED` before reading it. Conservative stack words are
+uninitialised by design, so this keeps Memcheck focused on real heap errors
+instead of reporting the scanner itself.
 
 ## Run the suite
 
@@ -148,8 +155,9 @@ LUACOMP=/path/to/luacomp sh tests/leak.sh
 
 `tests/leak.sh` builds each program with `LUACOMP_SANITIZE=address`, runs it
 with `ASAN_OPTIONS=detect_leaks=1:report_reachable=0`, compares normalized
-output, and fails on any LSan/ASan finding or nonzero exit. `--valgrind` adds a
-second pass over a plain (non-ASan) build with
+output, and fails on any LSan/ASan finding or nonzero exit. Sanitizer and
+Valgrind diagnostic lines (`==pid== ...`) are removed before comparison.
+`--valgrind` adds a second pass over a plain (non-ASan) build with
 `--leak-check=full --show-leak-kinds=definite,indirect`; it prints a skip
 message when Valgrind is not installed.
 
