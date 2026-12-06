@@ -19,10 +19,26 @@ let usage =
 
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
+let source_line path line =
+  try
+    let ic = open_in_bin path in
+    Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+        let rec go n =
+          match input_line ic with
+          | s -> if n = line then Some s else go (n + 1)
+          | exception End_of_file -> None
+        in
+        go 1)
+  with _ -> None
+
 (* Guard: mask the line to the low 20 bits before passing it to LLVM diagnostics. *)
 let die_at path line message =
   Ui.abort ();
-  Printf.eprintf "luacomp: %s:%d: %s\n" path (line land 0xFFFFF) message;
+  let line = line land 0xFFFFF in
+  Printf.eprintf "luacomp: %s:%d: %s\n" path line message;
+  (match source_line path line with
+   | Some s -> Printf.eprintf "  %s\n" (String.trim (String.map (fun c -> if c = '\r' then ' ' else c) s))
+   | None -> ());
   exit 1
 
 let die msg = Ui.abort (); prerr_endline ("luacomp: " ^ msg); exit 1

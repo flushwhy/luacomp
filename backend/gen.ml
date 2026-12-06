@@ -447,10 +447,11 @@ and scalar_operand fn_state ty bits =
   let slot = box_typed fn_state ty bits in
   let is_int = if ty = Infer.TInt then "true" else "false" in
   let is_flt = if ty = Infer.TFlt then "true" else "false" in
+  let int_bits = if ty = Infer.TInt then bits else "0" in
   { slot; is_int; is_flt;
-    payload_i = (fun () -> bits);
+    payload_i = (fun () -> int_bits);
     payload_d = (fun () -> to_double fn_state ty bits);
-    known = Some ("true", ty, bits) }
+    known = Some ("true", ty, int_bits) }
 
 and make_operand fn_state e =
   match e with
