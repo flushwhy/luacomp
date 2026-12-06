@@ -13,10 +13,38 @@ function Import-VsEnvironment {
   }
 }
 
-Import-VsEnvironment
 Push-Location $PSScriptRoot
-dune build
-if ($LASTEXITCODE -ne 0) { Pop-Location; exit 1 }
-Copy-Item _build\default\compiler\main.exe luacomp.exe -Force
-Pop-Location
-Write-Host "built luacomp.exe"
+try {
+  Import-VsEnvironment
+
+  # opam installs dune into its switch, which is not necessarily on the
+  # PATH of a fresh PowerShell process (such as a GitHub Actions step).
+  # Prefer the active PATH, then fall back to the current opam switch.
+  $dune = Get-Command dune -ErrorAction SilentlyContinue
+  if ($dune) {
+    & $dune.Source build
+  } else {
+    $opam = Get-Command opam -ErrorAction SilentlyContinue
+    if (-not $opam) {
+      Write-Error "dune was not found, and opam is not available. Install dune or run this script from an opam environment."
+      exit 1
+    }
+    & $opam.Source exec -- dune build
+  }
+
+  if ($LASTEXITCODE -ne 0) {
+    Write-Error "dune build failed with exit code $LASTEXITCODE."
+    exit $LASTEXITCODE
+  }
+
+  $compiler = Join-Path $PSScriptRoot "_build\default\compiler\main.exe"
+  if (-not (Test-Path $compiler)) {
+    Write-Error "Build completed without producing $compiler."
+    exit 1
+  }
+
+  Copy-Item $compiler (Join-Path $PSScriptRoot "luacomp.exe") -Force -ErrorAction Stop
+  Write-Host "built luacomp.exe"
+} finally {
+  Pop-Location
+}
