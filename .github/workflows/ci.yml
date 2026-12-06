@@ -69,9 +69,9 @@ jobs:
       - name: Set up OCaml with MSVC
         uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: "5.2"
-          # OCaml 5.2.x supports MinGW on Windows, not the MSVC variant.
-          windows-compiler: mingw
+          # OCaml 5.3 is the first supported release for the MSVC Windows port.
+          ocaml-compiler: "5.3"
+          windows-compiler: msvc
 
       - name: Install dune
         shell: pwsh
