@@ -31,7 +31,7 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
-          languages: c-cpp
+          languages: cpp
           build-mode: manual
 
       - name: Install native build dependencies
@@ -53,4 +53,4 @@ jobs:
       - name: Run CodeQL analysis
         uses: github/codeql-action/analyze@v3
         with:
-          category: "/language:c-cpp"
+          category: "/language:cpp"
