@@ -31,7 +31,7 @@ fi
 if [ -z "$SKIP_LOVE" ] && [ -f tests/audio/main.lua ]; then
   if $LUACOMP build tests/audio/main.lua -o "$tmp/audiotest" && \
      (cd tests/audio && LOVE_FRAMES=300 LOVE_AUDIO_DUMP="$tmp/audio.raw" "$tmp/audiotest" > "$tmp/audio.txt" 2>&1) && \
-     [ "$(tr -d '\000' < "$tmp/audio.raw" | wc -c)" -gt 100000 ]; then
+     [ "$(LC_ALL=C tr -d '\000' < "$tmp/audio.raw" | wc -c)" -gt 100000 ]; then
     echo "ok    love: audio (wav + ogg + generated sound)"; pass=$((pass+1))
   else
     echo "FAIL  love: audio"; cat "$tmp/audio.txt" 2>/dev/null; fail=$((fail+1))
