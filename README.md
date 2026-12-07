@@ -92,6 +92,8 @@ These read stdin or arguments and print to stdout:
 
 ## Release archives
 
+Releases are versioned with Release Please from Conventional Commits. See [docs/RELEASING.md](docs/RELEASING.md) for the release process and required repository secret.
+
 Tagged `v*` builds publish three archives for Linux, macOS, and Windows: `luacomp-<platform>.zip` with the compiler, `luacomp-examples-<platform>.zip` with the compiler and built examples, and `examples-<platform>.zip` with just the built examples. The example archives include the staged `examples/bin/` games and their assets.
 
 ## Real LÖVE GPU demo
