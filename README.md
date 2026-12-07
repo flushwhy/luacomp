@@ -132,6 +132,10 @@ Numeric locals, tight loops, and small local functions that only use numbers bec
 
 Contributors can find the source-style rules in `docs/CODE_STYLE.md`.
 
+## Research direction
+
+LuaComp's longer-term compiler intelligence direction is documented in [`docs/LUACOMP-INTELLIGENCE-ROADMAP.md`](docs/LUACOMP-INTELLIGENCE-ROADMAP.md). The supporting datasets, experiments, model lifecycle, and evaluation setup are covered in [`docs/INTELLIGENCE-RESEARCH-INFRASTRUCTURE.md`](docs/INTELLIGENCE-RESEARCH-INFRASTRUCTURE.md).
+
 ## Website
 
 A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve that folder with any static file server.
