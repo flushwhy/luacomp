@@ -22,10 +22,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install C toolchain
+      - name: Install C toolchain and memory diagnostics
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld
+          sudo apt-get install -y clang lld valgrind
 
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
@@ -41,8 +41,8 @@ jobs:
       - name: Run correctness tests
         run: opam exec -- sh tests/run.sh
 
-      - name: Run leak regression checks
-        run: opam exec -- sh tests/leak.sh
+      - name: Run AddressSanitizer and Valgrind leak checks
+        run: opam exec -- sh tests/leak.sh --valgrind
 
       - name: Build examples
         if: startsWith(github.ref, 'refs/tags/v')
