@@ -56,6 +56,7 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:cpp"
+          output: results
           upload: false
 
       - name: Preserve CodeQL results
