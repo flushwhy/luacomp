@@ -9,10 +9,12 @@ let usage =
    usage:\n\
   \  luacomp build <main.lua> [-o out] [-O0|-O1|-O2|-O3] [--lua 5.1|5.4] [--love|--no-love]\n\
   \                           [--gui] [--target triple] [--keep-ir] [--no-infer]\n\
-  \                           [--plain] [--verbose]\n\
+  \                           [--plugin file]... [--plain] [--verbose]\n\
   \  luacomp emit-ir <main.lua> [--lua 5.1|5.4]\n\
   \  luacomp doctor        check the toolchain and show the cache\n\
   \  luacomp clean-cache   delete cached runtime objects\n\n\
+  \  Native plugins: --plugin accepts a .c file (compiled with lr.h available,\n\
+  \  register a module with LR_PLUGIN) or a .o/.a/.lib/.dll library to link.\n\n\
   \  Environment: CC=clang  LUACOMP_SANITIZE=address,undefined\n\
   \               LUACOMP_ASAN=1 / LUACOMP_UBSAN=1 are short forms\n\
   \               LUACOMP_PROFILE=path / LUACOMP_ADVISOR=auto|conservative\n"
@@ -227,7 +229,7 @@ let resolve_target cc requested =
 let build args =
   let file = ref None and out = ref None and opt = ref "-O2" and keep = ref false
   and target = ref None and love_flag = ref None and lua_set = ref false and gui = ref false
-  and plain = ref false and verbose = ref false in
+  and plain = ref false and verbose = ref false and plugins = ref [] in
   let rec parse = function
     | "-o" :: output_path :: rest -> out := Some output_path; parse rest
     | "--target" :: target_value :: rest -> target := Some target_value; parse rest
@@ -236,6 +238,7 @@ let build args =
     | "--no-love" :: rest -> love_flag := Some false; parse rest
     | "--gui" :: rest -> gui := true; parse rest
     | "--no-infer" :: rest -> no_infer := true; parse rest
+    | "--plugin" :: plugin_path :: rest -> plugins := !plugins @ [ plugin_path ]; parse rest
     | "--plain" :: rest -> plain := true; parse rest
     | "--verbose" :: rest -> verbose := true; parse rest
     | ("-O0" | "-O1" | "-O2" | "-O3" as level) :: rest -> opt := level; parse rest
@@ -267,7 +270,7 @@ let build args =
     (Printf.sprintf "%s %s %s" (Filename.basename file) (Ui.glyph_arrow ()) out)
     (String.concat (" " ^ Ui.dot () ^ " ")
        ([ (if !Lexer.lua51 then "Lua 5.1" else "Lua 5.4") ]
-        @ (if love then [ "LÃ–VE runtime" ] else [])
+        @ (if love then [ "LÖVE runtime" ] else [])
         @ [ (if target = "" then "native" else target); !opt ]));
   (* Generate IR first, then hand it to the native build and cache. *)
   let ir = compile_to_ir ~love file in
@@ -275,7 +278,7 @@ let build args =
     { Build.cc; opt = !opt; target; win; mingw = contains target "mingw"; love;
       lua51 = !Lexer.lua51; gui = !gui; verbose = !verbose;
       sanitize = Build.sanitizers (); profile = Build.training_profile ();
-      advisor = Build.advisor_mode () }
+      advisor = Build.advisor_mode (); plugins = !plugins }
   in
   (match Build.native_build cfg ~ir ~out ~keep:!keep with
    | Ok () ->

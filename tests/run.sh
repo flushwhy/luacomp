@@ -20,6 +20,22 @@ for f in tests/programs/*.lua tests/programs51/*.lua; do
     echo "FAIL  $name"; cat "$tmp/diff.txt"; fail=$((fail+1))
   fi
 done
+# Native plugin regression. A C plugin registers a module that the Lua
+# program calls; exercises --plugin compile, link, and cache keys.
+if [ -f tests/plugin/myplug.c ]; then
+  if $LUACOMP build tests/plugin/main.lua --plugin tests/plugin/myplug.c -o "$tmp/plugin"; then
+    exe="$tmp/plugin"; [ -f "$exe.exe" ] && exe="$exe.exe"
+    "$exe" 2>&1 | tr -d '\r' > "$tmp/plugin-actual.txt"
+    tr -d '\r' < tests/plugin/main.lua.expected > "$tmp/plugin-expected.txt"
+    if diff "$tmp/plugin-expected.txt" "$tmp/plugin-actual.txt" > "$tmp/plugin-diff.txt"; then
+      echo "ok    plugin"; pass=$((pass+1))
+    else
+      echo "FAIL  plugin"; cat "$tmp/plugin-diff.txt"; fail=$((fail+1))
+    fi
+  else
+    echo "FAIL  plugin (compile)"; fail=$((fail+1))
+  fi
+fi
 if [ -z "$SKIP_LOVE" ] && [ -f examples/starfall/main.lua ]; then
   if $LUACOMP build examples/starfall/main.lua -o "$tmp/starfall" && \
      (cd examples/starfall && LOVE_FRAMES=1500 LOVE_INPUT="space:10-1400;left:100-160;right:260-340" "$tmp/starfall" > "$tmp/love.txt" 2>&1); then

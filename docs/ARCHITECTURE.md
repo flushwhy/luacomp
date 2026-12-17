@@ -55,6 +55,12 @@ The final executable is cached by a digest of the generated IR, runtime sources,
 
 If lld is missing, the build falls back to a normal link and prints a warning.
 
+## Native plugins
+
+`--plugin file` extends a build with external C code. A `.c` file is compiled with the same flags as the runtime and the extracted runtime sources on the include path, so it can `#include "lr.h"` for the Value/Table API and `lr_plugin.h` for registration. Object files and libraries (`.o .a .lib .dll .so`) are passed to the linker after the runtime objects.
+
+A plugin registers itself with the `LR_PLUGIN(fn)` macro, which appends a record to a linked list during C static initialization. `main()` calls `lr_plugins_open()` after the standard libraries are open; each callback usually builds a module table and publishes it in `_G`. In LÖVE builds, a plugin may also set the optional `audio_mix` hook, which `lr_plugin_mix()` calls at the end of the software mixer with the final stereo stream. Plugin files are part of the executable cache key, so changing one invalidates the cached program.
+
 ## LÖVE runtime
 
 `runtime/love.c` registers the LÖVE API as native functions. `runtime/love_prelude.lua` adds the Lua-side objects for fonts, images, sounds, and sources. `lr_love_boot()` runs the prelude and `conf.lua`. `lr_love_run()` runs the main loop after the program starts.
@@ -71,4 +77,5 @@ No goto, `load`, dynamic `require`, file IO, weak tables, `__gc`, real SSA, or s
 - New library function: add one `NATIVE` function and one `lib_register` call in a `runtime/lib_*.c` file.
 - New optimization: extend what `infer.ml` can prove, then use that fact in `gen.ml`.
 - New baked literal kind: change `backend/bake.ml` and `bake_value` in `runtime/table.c` together.
+- New native plugin: write a `.c` file with an `LR_PLUGIN` callback and pass it with `--plugin`; see `tests/plugin` for a complete example.
 - New LÖVE function: expose it from `runtime/love.c` or add a Lua wrapper in `love_prelude.lua`.

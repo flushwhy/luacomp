@@ -17,6 +17,21 @@ foreach ($f in $files) {
   if ($actual.TrimEnd() -eq $expected.TrimEnd()) { Write-Host "ok    $name"; $pass++ }
   else { Write-Host "FAIL  $name"; $fail++ }
 }
+
+# Native plugin regression. A C plugin registers a module that the Lua
+# program calls; exercises --plugin compile, link, and cache keys.
+$plugDir = Join-Path $root "tests\plugin"
+if (Test-Path (Join-Path $plugDir "myplug.c")) {
+  $exe = Join-Path $tmp "plugin.exe"
+  & $luacomp build (Join-Path $plugDir "main.lua") --plugin (Join-Path $plugDir "myplug.c") -o $exe
+  if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  plugin (compile)"; $fail++ }
+  else {
+    $actual = (& $exe 2>&1) -join "`n"
+    $expected = (Get-Content (Join-Path $plugDir "main.lua.expected")) -join "`n"
+    if ($actual.TrimEnd() -eq $expected.TrimEnd()) { Write-Host "ok    plugin"; $pass++ }
+    else { Write-Host "FAIL  plugin"; $actual | ForEach-Object { Write-Host $_ }; $fail++ }
+  }
+}
 # Spaceforge asset regression. The build script must stage PNGs under
 # examples/bin/assets/spaceforge, and the loader must find them when the
 # executable is started from examples/bin or from the repository root.

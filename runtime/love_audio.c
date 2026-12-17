@@ -1,5 +1,6 @@
 /* love.audio: decoders (WAV, OGG), a software mixer, and the Lua-facing natives. */
 #include "lr.h"
+#include "lr_plugin.h"
 #include <ctype.h>
 #include "love_audio.h"
 #define STB_VORBIS_NO_PUSHDATA_API
@@ -136,6 +137,7 @@ void audio_mix(int16_t *out, int frames) {
     float v = acc[i] * 32767.0f;
     out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
   }
+  lr_plugin_mix(out, frames);
 }
 
 static void activate(Source *s) {

@@ -36,6 +36,39 @@ Other commands:
     luacomp doctor                                      # check the toolchain
     luacomp clean-cache                                 # delete cached objects
 
+## Native plugins
+
+C SDKs can be linked into the executable and exposed to Lua with `--plugin`:
+
+    luacomp build game.lua --plugin audio_glue.c --plugin phonon.lib -o game
+
+`--plugin` accepts a `.c` file (compiled with the runtime's flags, with `lr.h`
+and `lr_plugin.h` available) or a library (`.o`, `.a`, `.lib`, `.dll`, `.so`)
+passed to the linker. A plugin registers itself with the `LR_PLUGIN(fn)` macro
+from `lr_plugin.h`; `fn` runs once at startup after the standard libraries are
+open and usually publishes a module table as a global:
+
+    #include "lr.h"
+    #include "lr_plugin.h"
+
+    NATIVE(sa_create) { ... return ret1(NUMI(handle)); }
+
+    static void sa_open(void) {
+      Table *t = table_new(0, 4);
+      lib_register(t, "create", sa_create);
+      Value v = tab_v(t);
+      table_setstr(lr_G, str_cstr("steamaudio"), &v);
+    }
+
+    LR_PLUGIN(sa_open)
+
+Plugin state lives in the plugin's own C structs and is passed to Lua as
+integer handles, the same way `love.audio` sources work. In LÖVE builds a
+plugin may also set the optional `audio_mix` hook in its `LrPlugin` record to
+receive the final mixed stereo stream each frame. See `tests/plugin` for a
+complete buildable example. There is no runtime DLL loading: plugins are
+compiled and linked into the executable at build time.
+
 Build progress has a plain mode: use `--plain`, set `NO_COLOR=1`, or set `LUACOMP_ASCII=1` if symbols look wrong. Use `--verbose` to see every clang command.
 
 The first build takes a few seconds. Later builds are faster because runtime objects and final executables are cached; an unchanged rebuild only parses the Lua and copies the cached program. Static literal tables are also baked into compact data before IR generation, which greatly reduces clang and lld work. The cache lives in `%LOCALAPPDATA%\luacomp` on Windows and `~/.cache/luacomp` elsewhere. Set `LUACOMP_CACHE` to move it, or `LUACOMP_NO_CACHE=1` to bypass the executable cache.

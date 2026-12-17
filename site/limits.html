@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090817">
-  <meta name="description" content="Known limits of luacomp: language gaps, runtime gaps, LÖVE gaps, and test caveats.">
-  <title>Limits — luacomp</title>
+  <meta name="description" content="Known limits of luacomp: language gaps, runtime gaps, LÃ–VE gaps, and test caveats.">
+  <title>Limits â€” luacomp</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
@@ -21,7 +21,8 @@
         <a href="install.html">Install</a>
         <a href="commands.html">Commands</a>
         <a href="lua.html">Lua</a>
-        <a href="love.html">LÖVE</a>
+        <a href="love.html">LÃ–VE</a>
+        <a href="plugins.html">Plugins</a>
         <a href="limits.html" aria-current="page">Limits</a>
       </nav>
       <a class="nav-cta" href="https://github.com/flushwhy/luacomp#readme">Project notes</a>
@@ -47,7 +48,7 @@
               <div class="term-line term-comment">-- not implemented</div>
               <div class="term-line">goto, load, dynamic require</div>
               <div class="term-line">weak tables, __gc, stack traces</div>
-              <div class="term-line term-comment">-- LÖVE gaps</div>
+              <div class="term-line term-comment">-- LÃ–VE gaps</div>
               <div class="term-line">canvas, shaders, scissor, mp3</div>
               <div class="term-line term-comment">-- design</div>
               <div class="term-line">conservative garbage collector</div>
@@ -71,6 +72,7 @@
           <article class="card"><span class="tag">TABLES</span><h3>No weak tables or __gc</h3><p>The collector is conservative and does not implement weak modes or finalizers.</p></article>
           <article class="card"><span class="tag">FILES</span><h3>No real file IO</h3><p><code>io.write</code> and <code>io.read</code> exist. Full file IO is not implemented.</p></article>
           <article class="card"><span class="tag">DEBUG</span><h3>Tracebacks, not full debug</h3><p>Uncaught errors print a Lua stack traceback and <code>debug.traceback</code> returns one. Native frames show as <code>[C]</code>; there is no full <code>debug</code> library.</p></article>
+          <article class="card"><span class="tag">PLUGINS</span><h3>Plugins are compile-time</h3><p><code>--plugin</code> links C glue and SDK libraries into the executable. There is no runtime DLL loading and no userdata type; plugins pass integer handles.</p></article>
         </div>
       </div>
     </section>
@@ -95,9 +97,9 @@
     <section class="section" id="love">
       <div class="wrap">
         <div class="section-head">
-          <div class="kicker">LÖVE layer</div>
+          <div class="kicker">LÃ–VE layer</div>
           <h2>The small renderer has a ceiling.</h2>
-          <p class="prose">The LÖVE runtime is a software framebuffer and a software audio mixer. It covers a useful subset, not the whole API.</p>
+          <p class="prose">The LÃ–VE runtime is a software framebuffer and a software audio mixer. It covers a useful subset, not the whole API.</p>
         </div>
         <div class="command-grid">
           <article class="command"><code>No canvas or shaders</code><p><code>newCanvas</code> errors; shader calls are no-ops. There is no scissor test.</p></article>
@@ -127,7 +129,7 @@ ok    typed
           <div class="kicker">Test status</div>
           <h2>The suite passes on all three platforms.</h2>
           <p><code>tests\run.bat</code> runs 53 small Lua 5.4 and 5.1 programs plus game self-checks. The long-standing <code>meta</code> and <code>typed</code> crashes are fixed; both pass on Windows, Linux, and macOS, and CI keeps them green.</p>
-          <p>On Windows the script skips the full headless LÖVE replay and the audio dump. Those live in <code>tests/run.sh</code> and run headless on Linux.</p>
+          <p>On Windows the script skips the full headless LÃ–VE replay and the audio dump. Those live in <code>tests/run.sh</code> and run headless on Linux.</p>
         </div>
       </div>
     </section>
@@ -143,13 +145,14 @@ ok    typed
   </main>
 
   <footer><div class="wrap footer-inner">
-    <span>luacomp · a FlushLabs research project · early beta</span>
+    <span>luacomp Â· a FlushLabs research project Â· early beta</span>
     <nav class="footer-links" aria-label="Footer">
       <a href="index.html">Overview</a>
       <a href="install.html">Install</a>
       <a href="commands.html">Commands</a>
       <a href="lua.html">Lua</a>
-      <a href="love.html">LÖVE</a>
+      <a href="love.html">LÃ–VE</a>
+      <a href="plugins.html">Plugins</a>
       <a href="limits.html">Limits</a>
     </nav>
   </div></footer>
