@@ -1,0 +1,9 @@
+(executable
+ (name test_telemetry)
+ (libraries backend))
+
+(rule
+ (alias runtest)
+ (deps test_telemetry.exe)
+ (action
+  (run %{exe:test_telemetry.exe})))
