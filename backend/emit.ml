@@ -30,6 +30,9 @@ type modstate = {
   nbake : int ref;
 }
 
+type label_info = { ir : string; decls : int; at_end : bool; mutable placed : bool }
+type label_scope = { names : (string, label_info) Hashtbl.t; mutable decls : int }
+
 type fn_state = {
   module_state : modstate;
   fn : func;
@@ -39,6 +42,7 @@ type fn_state = {
   mutable tmp : int;
   mutable terminated : bool;
   mutable breaks : string list;
+  mutable label_scopes : label_scope list;
   upvals : (int, string) Hashtbl.t;
   mutable ret_ty : Infer.ty option;
 }

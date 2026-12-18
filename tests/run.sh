@@ -20,6 +20,7 @@ for f in tests/programs/*.lua tests/programs51/*.lua; do
     echo "FAIL  $name"; cat "$tmp/diff.txt"; fail=$((fail+1))
   fi
 done
+
 # Native plugin regression. A C plugin registers a module that the Lua
 # program calls; exercises --plugin compile, link, and cache keys.
 if [ -f tests/plugin/myplug.c ]; then
@@ -79,6 +80,22 @@ if [ -f tests/plugin/myplug.c ]; then
   else
     echo "FAIL  plugin-cache (compile)"; fail=$((fail+1))
   fi
+fi
+
+# goto/label compile-error regressions: invalid programs must fail with the
+# documented message instead of emitting broken code.
+if [ -d tests/goto_invalid ]; then
+  for f in tests/goto_invalid/*.lua; do
+    name=$(basename "$f" .lua)
+    expected=$(cat "${f%.lua}.expected")
+    if out=$($LUACOMP build "$f" -o "$tmp/bad" 2>&1); then
+      echo "FAIL  goto_invalid/$name (compiled unexpectedly)"; fail=$((fail+1))
+    elif printf '%s' "$out" | grep -qF "$expected"; then
+      echo "ok    goto_invalid/$name"; pass=$((pass+1))
+    else
+      echo "FAIL  goto_invalid/$name"; fail=$((fail+1))
+    fi
+  done
 fi
 if [ -z "$SKIP_LOVE" ] && [ -f examples/starfall/main.lua ]; then
   if $LUACOMP build examples/starfall/main.lua -o "$tmp/starfall" && \

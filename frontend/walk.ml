@@ -23,7 +23,7 @@ let requires (fn : func) : string list =
     | NumFor (_, a, b, c, body, _) -> expr a; expr b; Option.iter expr c; block body
     | GenFor (_, es, body, _) -> List.iter expr es; block body
     | Return (es, _) -> List.iter expr es
-    | Break -> ()
+    | Break | Goto _ | Label _ -> ()
     | Do b -> block b
     | LocalFunc (_, fn) -> block fn.body
   and block b = List.iter stmt b in

@@ -67,7 +67,7 @@
           <p class="prose">Most core Lua works. These gaps are parser or runtime features that were left out on purpose.</p>
         </div>
         <div class="feature-layout">
-          <article class="card"><span class="tag">SYNTAX</span><h3>No goto or labels</h3><p>The parser rejects <code>goto</code> and labels instead of emitting broken code.</p></article>
+          <article class="card"><span class="tag">SYNTAX</span><h3>goto and labels work</h3><p><code>goto</code> and <code>::label::</code> are supported, including forward jumps, the continue idiom, and jumping out of nested blocks. Jumping into a local's scope is a compile error.</p></article>
           <article class="card"><span class="tag">LOADING</span><h3>No load or dynamic require</h3><p>Only literal <code>require("name")</code> calls are bundled. You cannot load Lua text at runtime.</p></article>
           <article class="card"><span class="tag">TABLES</span><h3>__gc, but no weak tables</h3><p>Tables with a <code>__gc</code> metamethod are finalized once when collected. The collector is conservative, so stale references can delay finalization, and weak modes are not implemented.</p></article>
           <article class="card"><span class="tag">FILES</span><h3>File IO, no directories</h3><p><code>io.open</code> returns a file handle with <code>read</code>, <code>write</code>, <code>seek</code>, <code>flush</code>, <code>lines</code>, and <code>close</code>. There is no directory listing and no filename-taking <code>io.lines</code>.</p></article>

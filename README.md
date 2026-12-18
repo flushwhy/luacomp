@@ -173,7 +173,7 @@ Runtime errors include the file and line, and uncaught errors print a stack trac
 
 `debug.traceback([msg[, level]])` returns the same information as a string. Tracebacks use a 64-frame shadow call stack per coroutine, so instrumented calls cost only a frame push and pop; native (C) frames and main-chunk call sites that have no site record appear as `[C]`.
 
-Not yet supported: goto, `load`, dynamic `require`, weak tables, canvases, shaders, mp3, and a real SSA layer.
+Not yet supported: `load`, dynamic `require`, weak tables, canvases, shaders, mp3, and a real SSA layer.
 
 ## Speed
 

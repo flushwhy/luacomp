@@ -1516,6 +1516,27 @@ let rec stmt fn_state = function
     (match fn_state.breaks with
      | l :: _ -> term fn_state "br label %%%s" l
      | [] -> failwith "'break' outside a loop")
+  | Goto (name, line) ->
+    let rec find scopes =
+      match scopes with
+      | [] -> failwith (sprintf "line %d: no visible label '%s' for goto" line name)
+      | scope :: rest ->
+        (match Hashtbl.find_opt scope.names name with
+         | Some info ->
+           (* A forward jump may not enter the scope of a local declared
+              between the goto and the label (at any block depth), except
+              when the label is the last statement of its block. *)
+           if not info.placed && info.decls > scope.decls && not info.at_end
+           then failwith (sprintf "line %d: goto '%s' jumps into the scope of a local variable" line name);
+           term fn_state "br label %%%s" info.ir
+         | None -> find rest)
+    in
+    find fn_state.label_scopes
+  | Label (name, _) ->
+    let scope = List.hd fn_state.label_scopes in
+    let info = Hashtbl.find scope.names name in
+    info.placed <- true;
+    label fn_state info.ir
   | Do b -> block fn_state b
   | LocalFunc (d, f) ->
     if Hashtbl.mem fn_state.module_state.info.Resolve.statics d.did then Queue.add f fn_state.module_state.queue
@@ -1524,7 +1545,30 @@ let rec stmt fn_state = function
       copy fn_state p (func_value fn_state f)
     end
 
-and block fn_state b = List.iter (stmt fn_state) b
+and block fn_state b =
+  let scope = { names = Hashtbl.create 4; decls = 0 } in
+  (* Pre-scan labels so forward gotos know their IR names and how many local
+     declarations precede each label. Captured locals live in heap boxes, so
+     jumping out of a block needs no upvalue closing. *)
+  let pending = ref 0 in
+  List.iteri
+    (fun i s ->
+       match s with
+       | Local _ | LocalFunc _ -> incr pending
+       | Label (name, _) ->
+         if Hashtbl.mem scope.names name then failwith (sprintf "duplicate label '%s'" name);
+         Hashtbl.add scope.names name
+           { ir = sprintf "Lgoto%d" (fresh fn_state); decls = !pending;
+             at_end = i = List.length b - 1; placed = false }
+       | _ -> ())
+    b;
+  fn_state.label_scopes <- scope :: fn_state.label_scopes;
+  List.iter
+    (fun s ->
+       (match s with Local _ | LocalFunc _ -> scope.decls <- scope.decls + 1 | _ -> ());
+       stmt fn_state s)
+    b;
+  fn_state.label_scopes <- List.tl fn_state.label_scopes
 
 and local_stmt fn_state decls exprs =
   let simple = List.length decls = List.length exprs && not (List.exists is_multi exprs) in
