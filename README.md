@@ -161,7 +161,7 @@ Tagged `v*` builds publish three archives for Linux, macOS, and Windows: `luacom
 
 ## What the language supports
 
-Most of core Lua: tables, metatables, closures, varargs, multiple returns, methods, generic `for`, `pcall`, `error`, coroutines, and `require` with a literal file name. Standard libraries: base, `coroutine`, `package`, `string`, `table`, `math`, basic `os`, `io.write`, `io.read`, and `bit` in 5.1 mode. A garbage collector is included.
+Most of core Lua: tables, metatables, closures, varargs, multiple returns, methods, generic `for`, `pcall`, `error`, coroutines, and `require` with a literal file name. Standard libraries: base, `coroutine`, `package`, `string`, `table`, `math`, basic `os`, `io` with `open` and file handles (`read`, `write`, `seek`, `flush`, `lines`, `close`), and `bit` in 5.1 mode. A garbage collector is included.
 
 Runtime errors include the file and line, and uncaught errors print a stack traceback, for example:
 
@@ -173,7 +173,7 @@ Runtime errors include the file and line, and uncaught errors print a stack trac
 
 `debug.traceback([msg[, level]])` returns the same information as a string. Tracebacks use a 64-frame shadow call stack per coroutine, so instrumented calls cost only a frame push and pop; native (C) frames and main-chunk call sites that have no site record appear as `[C]`.
 
-Not yet supported: goto, `load`, dynamic `require`, file IO, weak tables, `__gc`, canvases, shaders, mp3, and a real SSA layer.
+Not yet supported: goto, `load`, dynamic `require`, weak tables, `__gc`, canvases, shaders, mp3, and a real SSA layer.
 
 ## Speed
 
