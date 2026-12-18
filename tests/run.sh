@@ -114,6 +114,18 @@ if [ -z "$SKIP_LOVE" ] && [ -f tests/audio/main.lua ]; then
     echo "FAIL  love: audio"; cat "$tmp/audio.txt" 2>/dev/null; fail=$((fail+1))
   fi
 fi
+# Canvas self-check. Offscreen RGBA rendering, alpha retention, drawable
+# source, and release guards, run headless.
+if [ -z "$SKIP_LOVE" ] && [ -f tests/canvas/main.lua ]; then
+  if $LUACOMP build tests/canvas/main.lua -o "$tmp/canvastest" && \
+     (cd tests/canvas && CANVAS_SELFTEST=1 LOVE_FRAMES=1 "$tmp/canvastest" > "$tmp/canvas.txt" 2>&1) && \
+     grep -q 'CANVAS SELFTEST OK' "$tmp/canvas.txt"; then
+    echo "ok    canvas selftest"; pass=$((pass+1))
+  else
+    echo "FAIL  canvas selftest"; cat "$tmp/canvas.txt" 2>/dev/null; fail=$((fail+1))
+  fi
+fi
+
 # Spaceforge asset regression. The build script must stage PNGs under
 # examples/bin/assets/spaceforge, and the loader must find them when the
 # executable is started from examples/bin or from the repository root.

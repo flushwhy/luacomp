@@ -48,8 +48,8 @@
               <div class="term-line term-comment">-- not implemented</div>
               <div class="term-line">goto, load, dynamic require</div>
               <div class="term-line">weak tables, __gc, stack traces</div>
-              <div class="term-line term-comment">-- LÃ–VE gaps</div>
-              <div class="term-line">canvas, shaders, scissor, mp3</div>
+              <div class="term-line term-comment">-- LÖVE gaps</div>
+              <div class="term-line">shaders, scissor, mp3</div>
               <div class="term-line term-comment">-- design</div>
               <div class="term-line">conservative garbage collector</div>
             </div>
@@ -102,7 +102,7 @@
           <p class="prose">The LÃ–VE runtime is a software framebuffer and a software audio mixer. It covers a useful subset, not the whole API.</p>
         </div>
         <div class="command-grid">
-          <article class="command"><code>No canvas or shaders</code><p><code>newCanvas</code> errors; shader calls are no-ops. There is no scissor test.</p></article>
+          <article class="command"><code>Canvases, no shaders</code><p><code>newCanvas</code>, <code>setCanvas</code>, and <code>draw(canvas)</code> work with RGBA alpha retention. Shader calls are no-ops; there is no scissor test.</p></article>
           <article class="command"><code>No rotated text</code><p><code>graphics.print</code> ignores rotation. Shapes still respect the transform stack.</p></article>
           <article class="command"><code>Nearest-neighbour images</code><p>Image and quad drawing does no filtering.</p></article>
           <article class="command"><code>No alpha channel kept</code><p>The framebuffer stores 32-bit RGB values.</p></article>
