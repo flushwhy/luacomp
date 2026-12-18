@@ -264,6 +264,12 @@ and num fn_state e : string =
     if ty_of fn_state a = Infer.TInt then ins fn_state "%s = sub i64 0, %s" r x
     else ins fn_state "%s = fneg double %s" r x;
     r
+  | Un (BNot, a, _) ->
+    let x = num fn_state a in
+    let ta = box_typed fn_state (ty_of fn_state a) x in
+    let dst = new_slot fn_state in
+    ins fn_state "call void @lr_bnot(ptr %s, ptr %s)" dst ta;
+    payload_load fn_state Infer.TInt dst
   | Bin (op, a, b, l) -> num_bin fn_state op a b l
   | Call (f, args, l) -> fst (typed_call fn_state f args l)
   | _ -> failwith "internal error: not a numeric expression"
@@ -281,6 +287,27 @@ and typed_call fn_state f args l =
     (r, return_type)
 
 and num_bin fn_state op a b line =
+  match op with
+  | And ->
+    (* a is numeric, hence always truthy: the result is b. *)
+    ignore (num fn_state a);
+    num fn_state b
+  | Or ->
+    (* a is numeric, hence always truthy: short-circuit to a. *)
+    num fn_state a
+  | BAnd | BOr | BXor | Shl | Shr ->
+    (* The runtime helpers own shift-count and coercion semantics; box the
+       operands, call the helper, and read back the integer payload. *)
+    let x = num fn_state a in
+    let y = num fn_state b in
+    let ta = box_typed fn_state (ty_of fn_state a) x in
+    let tb = box_typed fn_state (ty_of fn_state b) y in
+    let dst = new_slot fn_state in
+    set_site fn_state line None None;
+    let name = match op with BAnd -> "band" | BOr -> "bor" | BXor -> "bxor" | Shl -> "shl" | Shr -> "shr" | _ -> assert false in
+    ins fn_state "call void @lr_%s(ptr %s, ptr %s, ptr %s)" name dst ta tb;
+    payload_load fn_state Infer.TInt dst
+  | _ ->
   let ta = ty_of fn_state a and tb = ty_of fn_state b in
   let x = num fn_state a in
   let y = num fn_state b in
