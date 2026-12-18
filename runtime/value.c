@@ -691,10 +691,13 @@ static int32_t call_slow(const Value *f, Value *args, int32_t n, int named) {
     char d[96];
     lr_error("attempt to call a %s value%s", lr_typename(f), named ? desc_of(0, d, sizeof d) : "");
   }
-  Value *buf = alloca(((size_t)n + 1) * sizeof(Value));
+  Value *heap = n > 2048 ? malloc(((size_t)n + 1) * sizeof(Value)) : NULL;
+  Value *buf = heap ? heap : alloca(((size_t)n + 1) * sizeof(Value));
   buf[0] = *f;
   if (n) memcpy(buf + 1, args, (size_t)n * sizeof(Value));
-  return lr_calln(h, buf, n + 1);
+  int32_t r = lr_calln(h, buf, n + 1);
+  free(heap);
+  return r;
 }
 
 /* Closure layout stays unchanged. Fast comparison entries live in a small
@@ -770,10 +773,13 @@ int32_t lr_call(const Value *f, Value *args, int32_t n) {
 int32_t lr_call_ext(const Value *f, Value *fixed, int32_t k, const Value *extra, int32_t m) {
   int32_t total = k + m;
   if (total > 200000) lr_error("too many arguments");
-  Value *buf = alloca(((size_t)total + 1) * sizeof(Value));
+  Value *heap = total > 2048 ? malloc(((size_t)total + 1) * sizeof(Value)) : NULL;
+  Value *buf = heap ? heap : alloca(((size_t)total + 1) * sizeof(Value));
   if (k) memcpy(buf, fixed, (size_t)k * sizeof(Value));
   if (m) memcpy(buf + k, extra ? extra : lr_R, (size_t)m * sizeof(Value));
-  return lr_calln(f, buf, total);
+  int32_t r = lr_calln(f, buf, total);
+  free(heap);
+  return r;
 }
 
 int32_t lr_ret_array(const Value *arr, int32_t k) {

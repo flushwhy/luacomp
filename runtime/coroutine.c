@@ -102,9 +102,15 @@ static void co_entry(void) {
   if (setjmp(j.jb) == 0) {
     Value f = co->fn;
     int32_t n = co->nx;
-    Value *args = alloca(((size_t)n + 1) * sizeof(Value));
+    /* Large transfers overflow the 1MB coroutine stack if copied with
+       alloca. The copy must outlive the xfer buffer because yields
+       overwrite it, so big argument lists go on the heap. A coroutine
+       that throws here leaks this one buffer; it is dead immediately. */
+    Value *heap = n > 2048 ? malloc(((size_t)n + 1) * sizeof(Value)) : NULL;
+    Value *args = heap ? heap : alloca(((size_t)n + 1) * sizeof(Value));
     if (n) memcpy(args, co->xfer, (size_t)n * sizeof(Value));
     int32_t r = lr_calln(&f, args, n);
+    free(heap);
     xfer_set(co, lr_R, r);
     co->failed = 0;
   } else {
