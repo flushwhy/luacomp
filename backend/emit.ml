@@ -26,8 +26,8 @@ type modstate = {
   source_digest : string;
   advisor_conservative : bool;
   skip_probe_lines : (int, unit) Hashtbl.t;
-  mutable nkey : int;
-  mutable nbake : int;
+  nkey : int ref;
+  nbake : int ref;
 }
 
 type fn_state = {
@@ -214,8 +214,8 @@ let key_const module_state s =
   match Hashtbl.find_opt module_state.keys s with
   | Some k -> k
   | None ->
-    let id = module_state.nkey in
-    module_state.nkey <- id + 1;
+    let id = !(module_state.nkey) in
+    module_state.nkey := id + 1;
     let n = String.length s in
     bprintf module_state.consts
       "@.s%d = private unnamed_addr constant { i64, i64, [%d x i8] } { i64 %d, i64 %Ld, [%d x i8] c\"%s\\00\" }\n"
@@ -237,8 +237,8 @@ let bake_const module_state blob =
   match Hashtbl.find_opt module_state.bakes blob with
   | Some name -> name
   | None ->
-    let id = module_state.nbake in
-    module_state.nbake <- id + 1;
+    let id = !(module_state.nbake) in
+    module_state.nbake := id + 1;
     let name = sprintf "@b%d" id in
     bprintf module_state.consts "@b%d = private unnamed_addr constant [%d x i8] c\"%s\"\n"
       id (String.length blob) (ir_bytes blob);
@@ -416,8 +416,8 @@ let c_string module_state prefix s =
   match Hashtbl.find_opt module_state.keys (prefix ^ s) with
   | Some n -> n
   | None ->
-    let id = module_state.nkey in
-    module_state.nkey <- id + 1;
+    let id = !(module_state.nkey) in
+    module_state.nkey := id + 1;
     let n = String.length s in
     bprintf module_state.consts "@d%d = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n" id (n + 1) (ir_bytes s);
     let name = sprintf "@d%d" id in

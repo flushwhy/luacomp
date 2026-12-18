@@ -1,0 +1,5 @@
+lua: traceback_uncaught.lua:1: boom
+stack traceback:
+	traceback_uncaught.lua:1: in function 'f1'
+	traceback_uncaught.lua:3: in function 'f2'
+	[C]: in function 'main chunk'

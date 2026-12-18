@@ -1443,6 +1443,7 @@ let ret_array fn_state arr k last =
    | Some m ->
      let multi_result = multi fn_state m in
      ins fn_state "%s = call i32 @lr_ret_spread(ptr %s, i32 %d, ptr %s, i32 %s)" n arr k multi_result.extra multi_result.count);
+  ins fn_state "call void @lr_pop_frame()";
   term fn_state "ret i32 %s" n
 
 let rec stmt fn_state = function
@@ -1932,20 +1933,26 @@ and return_stmt fn_state exprs =
   | [ e ], None when fn_state.ret_ty <> None ->
     let v = num fn_state e in
     let ty = match fn_state.ret_ty with Some t -> t | None -> Infer.TInt in
+    ins fn_state "call void @lr_pop_frame()";
     term fn_state "ret %s %s" (llty ty) v
-  | [], None -> term fn_state "ret i32 0"
+  | [], None ->
+    ins fn_state "call void @lr_pop_frame()";
+    term fn_state "ret i32 0"
   | [ e ], None ->
     let v = expr fn_state e in
     let r = reg fn_state in
     ins fn_state "%s = load ptr, ptr @lr_R" r;
     copy fn_state r v;
+    ins fn_state "call void @lr_pop_frame()";
     term fn_state "ret i32 1"
   | [], Some Vararg ->
     let n = reg fn_state in
     ins fn_state "%s = call i32 @lr_ret_array(ptr %%va, i32 %%nva)" n;
+    ins fn_state "call void @lr_pop_frame()";
     term fn_state "ret i32 %s" n
   | [], Some m ->
     let n = call_raw fn_state m in
+    ins fn_state "call void @lr_pop_frame()";
     term fn_state "ret i32 %s" n
   | _ ->
     let arr, k = fill_args fn_state None fixed in

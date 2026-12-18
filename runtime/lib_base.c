@@ -205,6 +205,7 @@ NATIVE(b_pcall) {
   if (n < 1) lr_error("bad argument #1 to 'pcall' (value expected)");
   ErrJmp j;
   j.prev = lr_err_top;
+  j.depth = lr_depth;
   lr_err_top = &j;
   if (setjmp(j.jb) == 0) {
     int32_t r = lr_calln(&a[0], a + 1, n - 1);
@@ -222,6 +223,7 @@ NATIVE(b_xpcall) {
   if (n < 2) lr_error("bad argument #2 to 'xpcall' (value expected)");
   ErrJmp j;
   j.prev = lr_err_top;
+  j.depth = lr_depth;
   lr_err_top = &j;
   if (setjmp(j.jb) == 0) {
     int32_t r = lr_calln(&a[0], a + 2, n - 2);
@@ -255,6 +257,22 @@ NATIVE(b_collectgarbage) {
   if (opt->tag == T_STR && strcmp(opt->v.s->data, "count") == 0) return ret1(flt_v((double)gc_bytes() / 1024.0));
   gc_collect();
   return ret1(int_v(0));
+}
+
+NATIVE(b_traceback) {
+  const Value *m = arg_at(a, n, 0);
+  int32_t level = (int32_t)lr_optint(a, n, 1, 0, "traceback");
+  LStr *tb = lr_traceback_str(level);
+  if (m->tag == T_STR) {
+    LStr *msg = m->v.s;
+    char *buf = malloc((size_t)msg->len + (size_t)tb->len + 1);
+    memcpy(buf, msg->data, (size_t)msg->len);
+    memcpy(buf + msg->len, tb->data, (size_t)tb->len);
+    LStr *r = str_new(buf, (size_t)msg->len + (size_t)tb->len);
+    free(buf);
+    return ret1(str_v(r));
+  }
+  return ret1(str_v(tb));
 }
 
 NATIVE(b_unsupported) { lr_error("this function needs a Lua interpreter and is not supported in compiled code"); }
@@ -331,6 +349,10 @@ void open_base(void) {
 #endif
   Value self = tab_v(g);
   table_setstr(g, str_cstr("_G"), &self);
+  Table *dbg = table_new(0, 2);
+  lib_register(dbg, "traceback", b_traceback);
+  Value dv = tab_v(dbg);
+  table_setstr(g, str_cstr("debug"), &dv);
   Value ver = str_v(str_cstr(LUA51 ? "Lua 5.1" : "Lua 5.4"));
   table_setstr(g, str_cstr("_VERSION"), &ver);
 }
