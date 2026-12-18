@@ -126,6 +126,28 @@ if [ -z "$SKIP_LOVE" ] && [ -f tests/canvas/main.lua ]; then
   fi
 fi
 
+# MP3 decode and spatial-audio self-checks, run headless with raw dump checks.
+if [ -z "$SKIP_LOVE" ] && [ -f tests/mp3/beep.mp3 ]; then
+  if $LUACOMP build tests/mp3/main.lua -o "$tmp/mp3test" && \
+     (cd tests/mp3 && MP3_SELFTEST=1 LOVE_FRAMES=60 LOVE_AUDIO_DUMP="$tmp/mp3.raw" "$tmp/mp3test" > "$tmp/mp3.txt" 2>&1) && \
+     grep -q 'MP3 SELFTEST OK' "$tmp/mp3.txt" && \
+     [ "$(wc -c < "$tmp/mp3.raw")" -gt 10000 ]; then
+    echo "ok    mp3 selftest"; pass=$((pass+1))
+  else
+    echo "FAIL  mp3 selftest"; cat "$tmp/mp3.txt" 2>/dev/null; fail=$((fail+1))
+  fi
+fi
+if [ -z "$SKIP_LOVE" ] && [ -f tests/spatial/main.lua ]; then
+  if $LUACOMP build tests/spatial/main.lua -o "$tmp/spatialtest" && \
+     (cd tests/spatial && SPATIAL_SELFTEST=1 LOVE_FRAMES=90 LOVE_AUDIO_DUMP="$tmp/spatial.raw" "$tmp/spatialtest" > "$tmp/spatial.txt" 2>&1) && \
+     grep -q 'SPATIAL SELFTEST OK' "$tmp/spatial.txt" && \
+     python3 tests/spatial/check_dump.py "$tmp/spatial.raw"; then
+    echo "ok    spatial selftest"; pass=$((pass+1))
+  else
+    echo "FAIL  spatial selftest"; cat "$tmp/spatial.txt" 2>/dev/null; fail=$((fail+1))
+  fi
+fi
+
 # Spaceforge asset regression. The build script must stage PNGs under
 # examples/bin/assets/spaceforge, and the loader must find them when the
 # executable is started from examples/bin or from the repository root.

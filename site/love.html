@@ -133,7 +133,7 @@ sfx:setSample(i, 0.25)</pre>
           <h2>WAV and OGG, mixed in software.</h2>
           <p>The runtime decodes WAV and OGG into stereo 16-bit samples, then mixes up to 256 sources by frame. Volume, pitch, looping, seek, and source state are supported.</p>
           <p>On Windows, output goes through waveOut. On the headless backend, <code>LOVE_AUDIO_DUMP</code> writes raw audio for tests.</p>
-          <p>MP3 and spatial audio are not supported.</p>
+          <p>MP3 decodes through a bundled single-header decoder. Positional sources support distance attenuation and stereo panning via <code>setPosition</code>, <code>setRolloff</code>, and <code>love.audio.setListenerPosition</code>.</p>
         </div>
       </div>
     </section>
