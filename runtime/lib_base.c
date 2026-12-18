@@ -1,4 +1,5 @@
 #include "lr.h"
+#include "lr_plugin.h"
 #include <ctype.h>
 
 static Closure next_fn, ipairs_iter_fn;
@@ -359,6 +360,16 @@ void open_base(void) {
 
 extern int32_t lua_main(Closure *self, Value *args, int32_t nargs);
 
+LrPlugin *lr_plugins;
+
+static void lr_plugins_open(void) {
+  for (LrPlugin *p = lr_plugins; p; p = p->next) p->open();
+}
+
+void lr_plugin_mix(int16_t *out, int frames) {
+  for (LrPlugin *p = lr_plugins; p; p = p->next) if (p->audio_mix) p->audio_mix(out, frames);
+}
+
 int main(int argc, char **argv) {
   gc_init((char *)__builtin_frame_address(0) + 256);
   lr_init();
@@ -372,6 +383,7 @@ int main(int argc, char **argv) {
   open_love();
 #endif
   open_package();
+  lr_plugins_open();
   Table *argt = table_new(argc, 0);
   Value *vals = malloc(sizeof(Value) * (size_t)(argc + 1));
   for (int i = 0; i < argc; i++) {

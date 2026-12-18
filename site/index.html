@@ -22,6 +22,7 @@
         <a href="commands.html">Commands</a>
         <a href="lua.html">Lua</a>
         <a href="love.html">LÖVE</a>
+        <a href="plugins.html">Plugins</a>
         <a href="limits.html">Limits</a>
       </nav>
       <a class="nav-cta" href="https://github.com/flushwhy/luacomp#readme">Project notes</a>
@@ -185,6 +186,7 @@ make test</pre>
           <article class="command"><code>-O0 .. -O3</code><p>Choose the optimization level. Default is <code>-O2</code>.</p></article>
           <article class="command"><code>--plain</code><p>Use plain text progress output.</p></article>
           <article class="command"><code>--no-infer</code><p>Turn off numeric type inference.</p></article>
+          <article class="command"><code>--plugin &lt;file&gt;</code><p>Link a C plugin or SDK library into the executable.</p></article>
         </div>
         <p><a class="button" href="commands.html">All commands and flags</a></p>
       </div>
@@ -201,6 +203,7 @@ make test</pre>
           <article class="card eco-card"><span class="tag">LANGUAGE</span><h3>Lua 5.4 and 5.1</h3><p>Core Lua, metatables, closures, coroutines, and literal <code>require</code>.</p><a href="lua.html">Read the Lua guide</a></article>
           <article class="card eco-card"><span class="tag">GAMES</span><h3>LÖVE 11.x</h3><p>The same source can run in real LÖVE. The native build adds a software renderer.</p><a href="love.html">Read the LÖVE guide</a></article>
           <article class="card eco-card"><span class="tag">TOOLCHAIN</span><h3>LLVM and clang</h3><p>Textual LLVM IR goes through clang and lld, with ThinLTO when available.</p><a href="https://github.com/flushwhy/luacomp/blob/main/docs/ARCHITECTURE.md">How the pipeline works</a></article>
+          <article class="card eco-card"><span class="tag">NATIVE</span><h3>C SDK plugins</h3><p>Link a C SDK with <code>--plugin</code> and call it from Lua as a module. Steam Audio-style glue in fifteen lines.</p><a href="plugins.html">Read the plugin guide</a></article>
         </div>
       </div>
     </section>
@@ -239,6 +242,7 @@ make test</pre>
       <a href="commands.html">Commands</a>
       <a href="lua.html">Lua</a>
       <a href="love.html">LÖVE</a>
+      <a href="plugins.html">Plugins</a>
       <a href="limits.html">Limits</a>
     </nav>
   </div></footer>

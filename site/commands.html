@@ -22,6 +22,7 @@
         <a href="commands.html" aria-current="page">Commands</a>
         <a href="lua.html">Lua</a>
         <a href="love.html">LÖVE</a>
+        <a href="plugins.html">Plugins</a>
         <a href="limits.html">Limits</a>
       </nav>
       <a class="nav-cta" href="https://github.com/flushwhy/luacomp#readme">Project notes</a>
@@ -82,6 +83,11 @@ luacomp build game.lua --lua 5.1 -o game</pre>
             <pre>luacomp doctor</pre>
           </details>
           <details class="command">
+            <summary><code>luacomp plugin-stubs [--plugin file]... [-o dir]</code></summary>
+            <p>Write LuaLS <code>---@meta</code> stub files for native plugins so editors complete their Lua API. Point <code>.luarc.json</code> at the folder (<code>"workspace.library": [".luacomp/stubs"]</code>). See the plugins page.</p>
+            <pre>luacomp plugin-stubs --plugin sa_glue.c -o .luacomp/stubs</pre>
+          </details>
+          <details class="command">
             <summary><code>luacomp clean-cache</code></summary>
             <p>Delete cached runtime objects. The next build recompiles the runtime and fills the cache again.</p>
             <pre>luacomp clean-cache</pre>
@@ -138,6 +144,11 @@ luacomp build game.lua --lua 5.1 -o game</pre>
             <p>Hide the console window on Windows. Useful for LÖVE games.</p>
             <pre>luacomp build game.lua --gui -o game</pre>
           </details>
+          <details class="command">
+            <summary><code>--plugin &lt;file&gt;</code></summary>
+            <p>Link a native plugin. A <code>.c</code> file is compiled with the runtime headers available; a <code>.o</code>, <code>.a</code>, <code>.lib</code>, <code>.dll</code>, or <code>.so</code> is passed to the linker. Repeatable.</p>
+            <pre>luacomp build game.lua --plugin sa_glue.c --plugin phonon.lib -o game</pre>
+          </details>
         </div>
       </div>
     </section>
@@ -177,6 +188,7 @@ link</pre>
       <a href="commands.html">Commands</a>
       <a href="lua.html">Lua</a>
       <a href="love.html">LÖVE</a>
+      <a href="plugins.html">Plugins</a>
       <a href="limits.html">Limits</a>
     </nav>
   </div></footer>

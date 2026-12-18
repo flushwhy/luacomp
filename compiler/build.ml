@@ -13,6 +13,7 @@ type cfg = {
   sanitize : string list;
   profile : bool;
   advisor : string;
+  plugins : string list;
 }
 
 let core = [ "gc.c"; "table.c"; "value.c"; "coroutine.c"; "lib_base.c" ]
@@ -194,6 +195,17 @@ let lld_version () =
 let exe_cache_path root key = root // "exe" // String.sub key 0 2 // key
 
 let exe_cache_key cfg ~ir ~version ~runtime_digest =
+  (* Plugin files must change the key, or a cached plugin-less executable is
+     reused. Binary inputs (.o .a .lib .dll .so) hash by content: Digest.file
+     streams instead of loading the whole file into memory. *)
+  let plugin_key =
+    String.concat ","
+      (List.map
+         (fun path ->
+            let content = try Digest.to_hex (Digest.file path) with _ -> "missing" in
+            Digest.to_hex (Digest.string (path ^ "\000" ^ content)))
+         cfg.plugins)
+  in
   let fields =
     [ "exe-v3";
       version;
@@ -208,6 +220,7 @@ let exe_cache_key cfg ~ir ~version ~runtime_digest =
       string_of_bool cfg.gui;
       string_of_bool cfg.profile;
       cfg.advisor;
+      plugin_key;
       lld_version ();
       runtime_digest;
       Digest.to_hex (Digest.string ir) ]
@@ -285,7 +298,7 @@ let compile_all cfg root ~version ~digest ~src_dir ~lto =
 
 (* ---------- link ---------- *)
 
-let link cfg ~lto ~objects ~ir_file ~out ~log ~thin_cache =
+let link cfg ~lto ~objects ~ir_file ~out ~log ~thin_cache ?(extra = []) =
   let target_flags = if cfg.target = "" then [] else [ "--target=" ^ cfg.target ] in
   let libs =
     (if cfg.win then [] else [ "-lm" ])
@@ -304,7 +317,7 @@ let link cfg ~lto ~objects ~ir_file ~out ~log ~thin_cache =
     (cfg.opt :: "-w" :: target_flags)
     @ (if lto then [ "-flto=thin"; "-fuse-ld=lld" ] else [])
     @ sanitize_flags cfg.sanitize
-    @ cache_flags @ (ir_file :: objects) @ libs @ [ "-o"; out ]
+    @ cache_flags @ (ir_file :: objects) @ extra @ libs @ [ "-o"; out ]
   in
   run ~verbose:cfg.verbose ~log cfg.cc args
 
@@ -312,6 +325,48 @@ let first_lines line_count text =
   String.split_on_char '\n' text
   |> List.filteri (fun line_index _ -> line_index < line_count)
   |> String.concat "\n"
+
+(* ---------- plugins ---------- *)
+
+(* Plugin C files are compiled against the extracted runtime sources so that
+   "lr.h" and "lr_plugin.h" resolve; other files (.o .a .lib .dll .so) are
+   passed to the linker untouched. The cache key carries the compiler version
+   and runtime digest, so cached plug-*.o objects rebuild when the runtime
+   headers change. *)
+let plugin_object cfg root ~version ~digest path =
+  let key =
+    String.concat "|"
+      ([ path; read_text path; version; digest; String.concat " " cfg.cc; cfg.opt; cfg.target;
+         string_of_bool cfg.lua51; string_of_bool cfg.love ] @ cfg.sanitize)
+  in
+  root // "obj" // "plug-" ^ String.sub (Digest.to_hex (Digest.string key)) 0 12 ^ ".o"
+
+let compile_plugins cfg ~src_dir ~version ~digest =
+  List.filter_map
+    (fun path ->
+       if not (Filename.check_suffix path ".c") then None
+       else begin
+         let object_file = plugin_object cfg (cache_root ()) ~version ~digest path in
+         if Sys.file_exists object_file then Some object_file
+         else begin
+           Ui.begin_ "plugin" (Filename.basename path);
+           let log_file = object_file ^ ".log" in
+           (try Sys.remove log_file with _ -> ());
+           let flags = flags_for cfg ~lto:false "plugin.c" @ [ "-I"; src_dir ] in
+           let ok =
+             run ~verbose:cfg.verbose ~log:log_file cfg.cc ([ "-c"; path; "-o"; object_file ] @ flags)
+           in
+           if ok then Ui.finish () else Ui.finish ~detail:"failed" ();
+           if ok then Some object_file
+           else begin
+             Ui.abort ();
+             prerr_endline ("luacomp: plugin " ^ Filename.basename path ^ " failed to compile");
+             prerr_string (first_lines 25 (read_text log_file));
+             exit 1
+           end
+         end
+       end)
+    cfg.plugins
 
 let native_build cfg ~ir ~out ~keep =
   let root = cache_root () in
@@ -344,9 +399,12 @@ let native_build cfg ~ir ~out ~keep =
         Ui.finish
           ~detail:(Printf.sprintf "%d files (%d cached, %d compiled)" (obj_cached + built) obj_cached built)
           ();
+        let plugin_objects = compile_plugins cfg ~src_dir ~version ~digest in
+        let extra = List.filter (fun p -> not (Filename.check_suffix p ".c")) cfg.plugins in
         Ui.begin_ "link" (if use_lto then "ThinLTO + lld" else "standard linker");
         (try Sys.remove log_file with _ -> ());
-        if link cfg ~lto:use_lto ~objects ~ir_file ~out ~log:log_file ~thin_cache:(root // "thin")
+        if link cfg ~lto:use_lto ~objects:(objects @ plugin_objects) ~ir_file ~out ~log:log_file
+          ~thin_cache:(root // "thin") ~extra
         then (Ui.finish (); Ok ())
         else Error (first_lines 25 (read_text log_file))
     in

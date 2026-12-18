@@ -20,6 +20,66 @@ for f in tests/programs/*.lua tests/programs51/*.lua; do
     echo "FAIL  $name"; cat "$tmp/diff.txt"; fail=$((fail+1))
   fi
 done
+# Native plugin regression. A C plugin registers a module that the Lua
+# program calls; exercises --plugin compile, link, and cache keys.
+if [ -f tests/plugin/myplug.c ]; then
+  if $LUACOMP build tests/plugin/main.lua --plugin tests/plugin/myplug.c -o "$tmp/plugin"; then
+    exe="$tmp/plugin"; [ -f "$exe.exe" ] && exe="$exe.exe"
+    "$exe" 2>&1 | tr -d '\r' > "$tmp/plugin-actual.txt"
+    tr -d '\r' < tests/plugin/main.lua.expected > "$tmp/plugin-expected.txt"
+    if diff "$tmp/plugin-expected.txt" "$tmp/plugin-actual.txt" > "$tmp/plugin-diff.txt"; then
+      echo "ok    plugin"; pass=$((pass+1))
+    else
+      echo "FAIL  plugin"; cat "$tmp/plugin-diff.txt"; fail=$((fail+1))
+    fi
+  else
+    echo "FAIL  plugin (compile)"; fail=$((fail+1))
+  fi
+
+  # LuaLS stub generation for plugins: output must start with ---@meta and
+  # declare the registered module functions.
+  if $LUACOMP plugin-stubs --plugin tests/plugin/myplug.c -o "$tmp/stubs" \
+     && [ "$(head -n 1 "$tmp/stubs/myplug.lua")" = "---@meta" ] \
+     && grep -q "function testplug.add(x, y) end" "$tmp/stubs/myplug.lua" \
+     && grep -q "function testplug.bump() end" "$tmp/stubs/myplug.lua"; then
+    echo "ok    plugin-stubs"; pass=$((pass+1))
+  else
+    echo "FAIL  plugin-stubs"; fail=$((fail+1))
+  fi
+
+  # Multiple --plugin flags, the audio hook macro, and a prebuilt object.
+  cc=${CC:-clang}
+  if $cc -c tests/plugin/prebuilt.c -o "$tmp/prebuilt.o" -I runtime \
+     && $LUACOMP build tests/plugin/multi.lua --plugin tests/plugin/myplug.c \
+          --plugin tests/plugin/second.c --plugin "$tmp/prebuilt.o" -o "$tmp/multi"; then
+    exe="$tmp/multi"; [ -f "$exe.exe" ] && exe="$exe.exe"
+    "$exe" 2>&1 | tr -d '\r' > "$tmp/multi-actual.txt"
+    tr -d '\r' < tests/plugin/multi.lua.expected > "$tmp/multi-expected.txt"
+    if diff "$tmp/multi-expected.txt" "$tmp/multi-actual.txt" > "$tmp/multi-diff.txt"; then
+      echo "ok    plugin-multi"; pass=$((pass+1))
+    else
+      echo "FAIL  plugin-multi"; cat "$tmp/multi-diff.txt"; fail=$((fail+1))
+    fi
+  else
+    echo "FAIL  plugin-multi (compile)"; fail=$((fail+1))
+  fi
+
+  # Cache invalidation: editing a plugin .c file must change the program.
+  cp tests/plugin/myplug.c "$tmp/myplug2.c"
+  if $LUACOMP build tests/plugin/main.lua --plugin "$tmp/myplug2.c" -o "$tmp/plugcache" \
+     && [ "$("$tmp/plugcache" 2>/dev/null | tr -d '\r' | sed -n 2p)" = "5" ]; then
+    sed 's/x + y/x + y + 1/' "$tmp/myplug2.c" > "$tmp/myplug3.c"
+    mv "$tmp/myplug3.c" "$tmp/myplug2.c"
+    if $LUACOMP build tests/plugin/main.lua --plugin "$tmp/myplug2.c" -o "$tmp/plugcache" \
+       && [ "$("$tmp/plugcache" 2>/dev/null | tr -d '\r' | sed -n 2p)" = "6" ]; then
+      echo "ok    plugin-cache"; pass=$((pass+1))
+    else
+      echo "FAIL  plugin-cache (plugin edit did not invalidate the cache)"; fail=$((fail+1))
+    fi
+  else
+    echo "FAIL  plugin-cache (compile)"; fail=$((fail+1))
+  fi
+fi
 if [ -z "$SKIP_LOVE" ] && [ -f examples/starfall/main.lua ]; then
   if $LUACOMP build examples/starfall/main.lua -o "$tmp/starfall" && \
      (cd examples/starfall && LOVE_FRAMES=1500 LOVE_INPUT="space:10-1400;left:100-160;right:260-340" "$tmp/starfall" > "$tmp/love.txt" 2>&1); then
