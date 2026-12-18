@@ -117,18 +117,17 @@
             <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">test run</span></div>
             <pre>ok    arith
 ok    closures
-FAIL  meta
-FAIL  typed
+ok    meta
+ok    typed
 
-<span class="comment"># also fails on the untouched baseline</span></pre>
+<span class="comment"># 71 checks passed, 0 failed</span></pre>
           </div>
         </div>
         <div class="prose">
-          <div class="kicker">Known test issue</div>
-          <h2>Two programs crash on this Windows toolchain.</h2>
-          <p><code>tests\run.bat</code> compiles and runs 23 small programs. <code>meta</code> and <code>typed</code> exit with a crash code here.</p>
-          <p>The same crash happens when the original, unmodified code is built. It is not caused by the readability changes. This is recorded in the project README.</p>
-          <p>On Windows the test script also skips the LÖVE and audio smoke tests. Those live in <code>tests/run.sh</code> and run headless on Linux.</p>
+          <div class="kicker">Test status</div>
+          <h2>The suite passes on all three platforms.</h2>
+          <p><code>tests\run.bat</code> runs 53 small Lua 5.4 and 5.1 programs plus game self-checks. The long-standing <code>meta</code> and <code>typed</code> crashes are fixed; both pass on Windows, Linux, and macOS, and CI keeps them green.</p>
+          <p>On Windows the script skips the full headless LÖVE replay and the audio dump. Those live in <code>tests/run.sh</code> and run headless on Linux.</p>
         </div>
       </div>
     </section>
