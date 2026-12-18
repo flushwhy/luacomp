@@ -87,8 +87,11 @@ static void co_switch(Coroutine *from, Coroutine *to) {
   setjmp(from->regs);
 #endif
   from->err_top = lr_err_top;
+  from->depth = lr_depth;
   lr_err_top = to->err_top;
   lr_co_current = to;
+  lr_frames = to->frames;
+  lr_depth = to->depth;
   to->started = 1;
   plat_switch(from, to);
 }
@@ -98,6 +101,7 @@ static void co_entry(void) {
   plat_entry_base(co);
   ErrJmp j;
   j.prev = NULL;
+  j.depth = lr_depth;
   lr_err_top = &j;
   if (setjmp(j.jb) == 0) {
     Value f = co->fn;
@@ -142,6 +146,7 @@ static Coroutine *new_co(const Value *f) {
   Coroutine *c = gc_alloc(sizeof(Coroutine), K_CO);
   c->fn = *f;
   c->status = CO_SUSPENDED;
+  c->depth = 0;
   return c;
 }
 

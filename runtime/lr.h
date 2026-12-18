@@ -108,7 +108,12 @@ enum { MM_INDEX, MM_NEWINDEX, MM_CALL, MM_UNM, MM_CONCAT, MM_LEN, MM_EQ, MM_LT, 
        MM_TOSTRING, MM_METATABLE, MM_ADD, MM_SUB, MM_MUL, MM_DIV, MM_MOD, MM_POW, MM_IDIV,
        MM_COUNT };
 
-typedef struct ErrJmp { jmp_buf jb; struct ErrJmp *prev; } ErrJmp;
+typedef struct ErrJmp { jmp_buf jb; struct ErrJmp *prev; int32_t depth; } ErrJmp;
+
+/* Shadow call stack for tracebacks. One 64-frame array per coroutine;
+   the active array is swapped on coroutine switches. */
+typedef struct { const char *name; const void *site; } ShadowFrame;
+#define LR_TRACE_MAX 64
 
 typedef struct Coroutine Coroutine;
 struct Coroutine {
@@ -120,6 +125,8 @@ struct Coroutine {
   ErrJmp *err_top;
   void *saved_sp, *base, *ctx, *stack;
   jmp_buf regs;
+  ShadowFrame frames[LR_TRACE_MAX];
+  int32_t depth;
 };
 
 extern Coroutine lr_co_main;
@@ -157,6 +164,15 @@ int32_t lr_call(const Value *f, Value *args, int32_t n);
 typedef struct { int32_t line, pad; const char *d0, *d1; } Site;
 extern Site *lr_site;
 const char *lr_where(char *buf, size_t cap);
+
+/* Shadow call stack (emitted code calls lr_push_frame on entry and
+   lr_pop_frame before ret). lr_depth is restored on longjmp. */
+extern ShadowFrame *lr_frames;
+extern int32_t lr_depth;
+void lr_push_frame(const char *name);
+void lr_pop_frame(void);
+void lr_traceback(FILE *out);
+LStr *lr_traceback_str(int32_t level);
 void lr_index(Value *dst, const Value *obj, const Value *key);
 void lr_setindex(const Value *obj, const Value *key, const Value *val);
 int64_t lr_len_i(const Value *v);

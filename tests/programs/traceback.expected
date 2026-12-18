@@ -1,0 +1,12 @@
+false	traceback.lua:2: boom now
+tbstack traceback:
+	traceback.lua:11: in function 'f3'
+	[C]: in function 'main chunk'
+
+after-pcallstack traceback:
+	traceback.lua:18: in function 'main chunk'
+
+false	traceback.lua:22: inside-co
+after-costack traceback:
+	traceback.lua:26: in function 'main chunk'
+

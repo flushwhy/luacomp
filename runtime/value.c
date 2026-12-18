@@ -82,6 +82,9 @@ static const char *mm_names[MM_COUNT] = {
 
 void lr_init(void) {
   lr_G = table_new(0, 64);
+  lr_frames = lr_co_main.frames;
+  lr_co_main.depth = 0;
+  lr_depth = 0;
   for (int i = 0; i < MM_COUNT; i++) {
     lr_mm[i] = str_v(str_cstr(mm_names[i]));
     gc_root(&lr_mm[i]);
@@ -112,6 +115,63 @@ const char *lr_where(char *buf, size_t cap) {
   return buf;
 }
 
+ShadowFrame *lr_frames;
+int32_t lr_depth;
+
+void lr_push_frame(const char *name) {
+  if (lr_depth < LR_TRACE_MAX) {
+    lr_frames[lr_depth].name = name;
+    lr_frames[lr_depth].site = lr_site;
+  }
+  lr_depth++;
+}
+
+void lr_pop_frame(void) { if (lr_depth > 0) lr_depth--; }
+
+/* Top frame shows the current site (the failing operation); every caller
+   frame shows the site captured when it made the call. */
+static void trace_pos(const Site *s, char *buf, size_t cap) {
+  buf[0] = 0;
+  if (!s) return;
+  int id = s->line >> 20, line = s->line & 0xFFFFF;
+  if (id < 1024 && file_names[id] && line) snprintf(buf, cap, "%s:%d", file_names[id], line);
+}
+
+void lr_traceback(FILE *out) {
+  if (lr_depth <= 0) return;
+  fputs("stack traceback:\n", out);
+  for (int32_t i = lr_depth - 1; i >= 0; i--) {
+    const Site *s = i == lr_depth - 1 ? lr_site : (const Site *)lr_frames[i].site;
+    char pos[96];
+    trace_pos(s, pos, sizeof pos);
+    fprintf(out, "\t%s: in function '%s'\n", pos[0] ? pos : "[C]", lr_frames[i].name ? lr_frames[i].name : "?");
+  }
+}
+
+LStr *lr_traceback_str(int32_t level) {
+  if (level < 0) level = 0;
+  size_t cap = 256, len = 0;
+  char *buf = malloc(cap);
+  const char *head = "stack traceback:\n";
+  size_t hlen = strlen(head);
+  memcpy(buf, head, hlen + 1);
+  len = hlen;
+  for (int32_t i = lr_depth - 1 - level; i >= 0; i--) {
+    const Site *s = i == lr_depth - 1 ? lr_site : (const Site *)lr_frames[i].site;
+    char pos[96];
+    trace_pos(s, pos, sizeof pos);
+    char row[192];
+    int n = snprintf(row, sizeof row, "\t%s: in function '%s'\n", pos[0] ? pos : "[C]", lr_frames[i].name ? lr_frames[i].name : "?");
+    if (n < 0) n = 0;
+    if (len + (size_t)n + 1 > cap) { cap = (len + (size_t)n + 1) * 2; buf = realloc(buf, cap); }
+    memcpy(buf + len, row, (size_t)n);
+    len += (size_t)n;
+  }
+  LStr *s = str_new(buf, len);
+  free(buf);
+  return s;
+}
+
 static const char *desc_of(int k, char *buf, size_t cap) {
   const char *d = lr_site ? (k ? lr_site->d1 : lr_site->d0) : NULL;
   if (d) snprintf(buf, cap, " (%s)", d); else buf[0] = 0;
@@ -120,7 +180,10 @@ static const char *desc_of(int k, char *buf, size_t cap) {
 
 NORETURN void lr_throw(Value v) {
   lr_errval = v;
-  if (lr_err_top) longjmp(lr_err_top->jb, 1);
+  if (lr_err_top) {
+    lr_depth = lr_err_top->depth;
+    longjmp(lr_err_top->jb, 1);
+  }
   fflush(stdout);
   fputs("lua: ", stderr);
   if (v.tag == T_STR || is_num(&v)) {
@@ -128,6 +191,7 @@ NORETURN void lr_throw(Value v) {
     fwrite(s->data, 1, (size_t)s->len, stderr);
   } else fprintf(stderr, "(error object is a %s value)", lr_typename(&v));
   fputc('\n', stderr);
+  lr_traceback(stderr);
   exit(1);
 }
 

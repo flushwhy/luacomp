@@ -43,6 +43,8 @@ let declarations =
    declare i32 @lr_forin(ptr, ptr, ptr, ptr, ptr)\n\
    declare void @lr_setglobal_c(ptr, ptr, ptr)\n\
    declare i32 @lr_getglobal_typed(ptr, ptr, ptr, i64, ptr)\n\
+   declare void @lr_push_frame(ptr)\n\
+   declare void @lr_pop_frame()\n\
    declare void @lr_geti(ptr, ptr, i64)\n\
    declare void @lr_getd(ptr, ptr, double)\n\
    declare void @lr_seti(ptr, i64, ptr)\n\
@@ -85,7 +87,11 @@ let register_modules fn_state =
        ins fn_state "call void @lr_register_module(ptr %s, ptr %s)" (key_const fn_state.module_state name) (func_const fn_state.module_state mf.fid))
     fn_state.module_state.modules
 
+let trace_name (f : func) = if f.fid = 0 then "main chunk" else sprintf "f%d" f.fid
+
 let entry_code fn_state (f : func) =
+  ins fn_state "call void @lr_push_frame(ptr %s)"
+    (c_string fn_state.module_state "trace:" (trace_name f));
   (* Load shared boxes once. Guarded upvalue reads and writes then reuse the
      cached pointer instead of walking the closure on every operation. *)
   Array.iteri (fun i _ -> ignore (upval_ptr fn_state i)) f.upvals;
@@ -148,6 +154,8 @@ let gen_typed_function_with module_state ?(variant = Typed) ?symbol (f : func) p
   if claim_function module_state f variant symbol then begin
     let fn_state = new_fs module_state f in
     fn_state.ret_ty <- Some return_type;
+    ins fn_state "call void @lr_push_frame(ptr %s)"
+      (c_string fn_state.module_state "trace:" (trace_name f));
     List.iteri
       (fun i (d : decl) ->
          ensure_slot fn_state d.did;
@@ -174,6 +182,8 @@ let gen_value_direct_function module_state (f : func) =
   let symbol = value_symbol f.fid in
   if claim_function module_state f ValueDirect symbol then begin
     let fn_state = new_fs module_state f in
+    ins fn_state "call void @lr_push_frame(ptr %s)"
+      (c_string fn_state.module_state "trace:" (trace_name f));
     Array.iteri (fun i _ -> ignore (upval_ptr fn_state i)) f.upvals;
     List.iteri
       (fun i (d : decl) ->
@@ -191,7 +201,10 @@ let gen_value_direct_function module_state (f : func) =
            copy fn_state (new_local fn_state d.did) arg)
       f.params;
     Gen.block fn_state f.body;
-    if not fn_state.terminated then term fn_state "ret i32 0";
+    if not fn_state.terminated then begin
+      ins fn_state "call void @lr_pop_frame()";
+      term fn_state "ret i32 0"
+    end;
     let params = "ptr %self" ^ String.concat ""
       (List.mapi (fun i _ -> sprintf ", ptr %%a%d" (i + 1)) f.params) in
     bprintf module_state.funcs
@@ -226,7 +239,10 @@ let gen_function module_state (f : func) =
       let fn_state = new_fs module_state f in
       entry_code fn_state f;
       Gen.block fn_state f.body;
-      if not fn_state.terminated then term fn_state "ret i32 0";
+      if not fn_state.terminated then begin
+        ins fn_state "call void @lr_pop_frame()";
+        term fn_state "ret i32 0"
+      end;
       let linkage = if f.fid = 0 then "" else "internal" in
       bprintf module_state.funcs
         "define %s i32 %s(ptr %%self, ptr %%args, i32 %%nargs) {\nentry:\n%s  br label %%start\nstart:\n%s}\n\n"
@@ -241,7 +257,7 @@ let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info
       fast_names = Hashtbl.create 16; value_calls = Hashtbl.create 16; bakes = Hashtbl.create 16;
       modules; love; files; sites = Hashtbl.create 64;
       profile_path; source_digest; advisor_conservative; skip_probe_lines;
-      nkey = 0; nbake = 0 }
+      nkey = ref 0; nbake = ref 0 }
   in
   let prepared = Hashtbl.create 16 in
   let prepared_side = Hashtbl.create 16 in
