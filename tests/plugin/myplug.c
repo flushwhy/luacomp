@@ -6,12 +6,14 @@
 
 static int64_t counter;
 
+/// @field add(x: number, y: number): number
 NATIVE(p_add) {
   int64_t x = lr_checkint(a, n, 0, "add");
   int64_t y = lr_checkint(a, n, 1, "add");
   return ret1(NUMI(x + y));
 }
 
+/// @field bump(): number
 NATIVE(p_bump) { counter++; return ret1(NUMI(counter)); }
 
 static void plug_open(void) {

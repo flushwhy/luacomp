@@ -195,11 +195,15 @@ let lld_version () =
 let exe_cache_path root key = root // "exe" // String.sub key 0 2 // key
 
 let exe_cache_key cfg ~ir ~version ~runtime_digest =
-  (* Plugin files must change the key, or a cached plugin-less executable is reused. *)
+  (* Plugin files must change the key, or a cached plugin-less executable is
+     reused. Binary inputs (.o .a .lib .dll .so) hash by content: Digest.file
+     streams instead of loading the whole file into memory. *)
   let plugin_key =
     String.concat ","
       (List.map
-         (fun path -> Digest.to_hex (Digest.string (path ^ "\000" ^ read_text path)))
+         (fun path ->
+            let content = try Digest.to_hex (Digest.file path) with _ -> "missing" in
+            Digest.to_hex (Digest.string (path ^ "\000" ^ content)))
          cfg.plugins)
   in
   let fields =
@@ -326,21 +330,23 @@ let first_lines line_count text =
 
 (* Plugin C files are compiled against the extracted runtime sources so that
    "lr.h" and "lr_plugin.h" resolve; other files (.o .a .lib .dll .so) are
-   passed to the linker untouched. *)
-let plugin_object cfg root path =
+   passed to the linker untouched. The cache key carries the compiler version
+   and runtime digest, so cached plug-*.o objects rebuild when the runtime
+   headers change. *)
+let plugin_object cfg root ~version ~digest path =
   let key =
     String.concat "|"
-      ([ path; read_text path; String.concat " " cfg.cc; cfg.opt; cfg.target;
+      ([ path; read_text path; version; digest; String.concat " " cfg.cc; cfg.opt; cfg.target;
          string_of_bool cfg.lua51; string_of_bool cfg.love ] @ cfg.sanitize)
   in
   root // "obj" // "plug-" ^ String.sub (Digest.to_hex (Digest.string key)) 0 12 ^ ".o"
 
-let compile_plugins cfg ~src_dir =
+let compile_plugins cfg ~src_dir ~version ~digest =
   List.filter_map
     (fun path ->
        if not (Filename.check_suffix path ".c") then None
        else begin
-         let object_file = plugin_object cfg (cache_root ()) path in
+         let object_file = plugin_object cfg (cache_root ()) ~version ~digest path in
          if Sys.file_exists object_file then Some object_file
          else begin
            Ui.begin_ "plugin" (Filename.basename path);
@@ -393,7 +399,7 @@ let native_build cfg ~ir ~out ~keep =
         Ui.finish
           ~detail:(Printf.sprintf "%d files (%d cached, %d compiled)" (obj_cached + built) obj_cached built)
           ();
-        let plugin_objects = compile_plugins cfg ~src_dir in
+        let plugin_objects = compile_plugins cfg ~src_dir ~version ~digest in
         let extra = List.filter (fun p -> not (Filename.check_suffix p ".c")) cfg.plugins in
         Ui.begin_ "link" (if use_lto then "ThinLTO + lld" else "standard linker");
         (try Sys.remove log_file with _ -> ());

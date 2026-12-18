@@ -83,6 +83,11 @@ luacomp build game.lua --lua 5.1 -o game</pre>
             <pre>luacomp doctor</pre>
           </details>
           <details class="command">
+            <summary><code>luacomp plugin-stubs [--plugin file]... [-o dir]</code></summary>
+            <p>Write LuaLS <code>---@meta</code> stub files for native plugins so editors complete their Lua API. Point <code>.luarc.json</code> at the folder (<code>"workspace.library": [".luacomp/stubs"]</code>). See the plugins page.</p>
+            <pre>luacomp plugin-stubs --plugin sa_glue.c -o .luacomp/stubs</pre>
+          </details>
+          <details class="command">
             <summary><code>luacomp clean-cache</code></summary>
             <p>Delete cached runtime objects. The next build recompiles the runtime and fills the cache again.</p>
             <pre>luacomp clean-cache</pre>

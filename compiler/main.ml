@@ -11,10 +11,12 @@ let usage =
   \                           [--gui] [--target triple] [--keep-ir] [--no-infer]\n\
   \                           [--plugin file]... [--plain] [--verbose]\n\
   \  luacomp emit-ir <main.lua> [--lua 5.1|5.4]\n\
+  \  luacomp plugin-stubs [--plugin file.c]... [-o dir]\n\
+  \                        write LuaLS stub files for C plugins\n\
   \  luacomp doctor        check the toolchain and show the cache\n\
   \  luacomp clean-cache   delete cached runtime objects\n\n\
   \  Native plugins: --plugin accepts a .c file (compiled with lr.h available,\n\
-  \  register a module with LR_PLUGIN) or a .o/.a/.lib/.dll library to link.\n\n\
+  \  register a module with LR_PLUGIN) or a .o/.a/.lib/.dll/.so library to link.\n\n\
   \  Environment: CC=clang  LUACOMP_SANITIZE=address,undefined\n\
   \               LUACOMP_ASAN=1 / LUACOMP_UBSAN=1 are short forms\n\
   \               LUACOMP_PROFILE=path / LUACOMP_ADVISOR=auto|conservative\n"
@@ -270,7 +272,7 @@ let build args =
     (Printf.sprintf "%s %s %s" (Filename.basename file) (Ui.glyph_arrow ()) out)
     (String.concat (" " ^ Ui.dot () ^ " ")
        ([ (if !Lexer.lua51 then "Lua 5.1" else "Lua 5.4") ]
-        @ (if love then [ "LÖVE runtime" ] else [])
+        @ (if love then [ "LÃ–VE runtime" ] else [])
         @ [ (if target = "" then "native" else target); !opt ]));
   (* Generate IR first, then hand it to the native build and cache. *)
   let ir = compile_to_ir ~love file in
@@ -289,12 +291,35 @@ let build args =
      Ui.fail "build" text;
      exit 1)
 
+(* ---------- plugin stubs ---------- *)
+
+let plugin_stubs args =
+  let plugins = ref [] and out_dir = ref (Filename.concat ".luacomp" "stubs") in
+  let rec parse = function
+    | "--plugin" :: path :: rest -> plugins := !plugins @ [ path ]; parse rest
+    | "-o" :: directory :: rest -> out_dir := directory; parse rest
+    | [] -> ()
+    | _ -> prerr_string usage; exit 2
+  in
+  parse args;
+  if !plugins = [] then (prerr_string usage; exit 2);
+  Build.mkdir_p !out_dir;
+  List.iter
+    (fun path ->
+       let src = try read_file path with Sys_error e -> die e in
+       let stub = Stubs.generate ~source:src ~label:(Filename.basename path) in
+       let out = Filename.concat !out_dir (Filename.remove_extension (Filename.basename path) ^ ".lua") in
+       Out_channel.with_open_bin out (fun output_channel -> output_string output_channel stub);
+       Printf.printf "wrote %s\n" out)
+    !plugins
+
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | "emit-ir" :: file :: rest ->
     Lexer.lua51 := List.mem "5.1" rest;
     print_string (compile_to_ir ~love:false file)
   | "build" :: rest -> build rest
+  | "plugin-stubs" :: rest -> plugin_stubs rest
   | [ "doctor" ] ->
     Ui.init ~plain:false;
     Printf.printf "\n %s doctor\n\n" (Ui.bold (Ui.cyan "luacomp"));

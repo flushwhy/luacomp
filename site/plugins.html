@@ -151,16 +151,39 @@ local probe = steamaudio.probe(scene,
   <span class="comment">/* process the final stream */</span>
 }
 
-static void sa_open(void) {
-  lr_plugin_sa_open_rec.audio_mix = my_mix;
-}</pre>
-            <p>The record is named <code>lr_plugin_&lt;fn&gt;_rec</code> after your <code>LR_PLUGIN(fn)</code> callback. The runtime calls every hook that is set, in registration order.</p>
+LR_PLUGIN_WITH_AUDIO(sa_open, my_mix)</pre>
+            <p><code>LR_PLUGIN_WITH_AUDIO(fn, mix_fn)</code> registers the callback and the hook in one line; plain <code>LR_PLUGIN(fn)</code> keeps working for plugins without audio. The runtime calls every hook that is set, in registration order.</p>
           </article>
           <article class="card">
             <span class="tag">TESTING</span>
             <h3>Headless still works</h3>
             <p>The hook fires on the headless backend too, so <code>LOVE_AUDIO_DUMP</code> captures post-plugin audio. Your spatial mix shows up in the raw dump without opening a window.</p>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="stubs">
+      <div class="wrap split reverse">
+        <div class="code-card">
+          <div class="terminal">
+            <div class="termbar"><span class="traffic"></span><span class="traffic"></span><span class="traffic"></span><span class="termname">.luacomp/stubs/steamaudio.lua</span></div>
+            <pre>---@meta
+---@class steamaudio
+local steamaudio = {}
+
+---@param handle number
+---@return boolean
+function steamaudio.commitScene(handle) end
+
+return steamaudio</pre>
+          </div>
+        </div>
+        <div class="prose">
+          <div class="kicker">Editor autocomplete</div>
+          <h2>Generate LuaLS stubs for your plugins.</h2>
+          <p><code>luacomp plugin-stubs --plugin sa_glue.c -o .luacomp/stubs</code> writes one <code>---@meta</code> definition file per plugin. Add <code>/// @field commitScene(handle: number): boolean</code> doc comments above a binding for full <code>---@param</code>/<code>---@return</code> signatures; without them the stubs still name every registered module and function.</p>
+          <p>Point lua-language-server at the folder — <code>"workspace.library": [".luacomp/stubs"]</code> in <code>.luarc.json</code> — and Neovim or VS Code completes your C API as you type.</p>
         </div>
       </div>
     </section>

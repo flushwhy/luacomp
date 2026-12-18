@@ -26,4 +26,13 @@ void lr_plugin_mix(int16_t *out, int frames);
     lr_plugin_##fn##_rec.next = lr_plugins;                                    \
     lr_plugins = &lr_plugin_##fn##_rec;                                        \
   }
+
+/* Variant for plugins that tap the mixed audio stream without hand-building
+   the struct; otherwise identical to LR_PLUGIN(fn). */
+#define LR_PLUGIN_WITH_AUDIO(fn, mix_fn)                                       \
+  static LrPlugin lr_plugin_##fn##_rec = { 0, fn, mix_fn };                    \
+  __attribute__((constructor)) static void lr_plugin_##fn##_reg(void) {        \
+    lr_plugin_##fn##_rec.next = lr_plugins;                                    \
+    lr_plugins = &lr_plugin_##fn##_rec;                                        \
+  }
 #endif

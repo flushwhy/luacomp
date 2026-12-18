@@ -31,6 +31,42 @@ if (Test-Path (Join-Path $plugDir "myplug.c")) {
     if ($actual.TrimEnd() -eq $expected.TrimEnd()) { Write-Host "ok    plugin"; $pass++ }
     else { Write-Host "FAIL  plugin"; $actual | ForEach-Object { Write-Host $_ }; $fail++ }
   }
+
+  # LuaLS stub generation for plugins: output must start with ---@meta and
+  # declare the registered module functions.
+  $stubs = Join-Path $tmp "stubs"
+  & $luacomp plugin-stubs --plugin (Join-Path $plugDir "myplug.c") -o $stubs
+  $stubFile = Join-Path $stubs "myplug.lua"
+  $stubText = if (Test-Path $stubFile) { Get-Content $stubFile -Raw } else { "" }
+  if ($stubText.StartsWith("---@meta") -and $stubText -match 'function testplug\.add\(x, y\) end' -and $stubText -match 'function testplug\.bump\(\) end') {
+    Write-Host "ok    plugin-stubs"; $pass++
+  } else { Write-Host "FAIL  plugin-stubs"; $fail++ }
+
+  # Multiple --plugin flags, the audio hook macro, and a prebuilt object.
+  $cc = if ($env:CC) { $env:CC } else { "clang" }
+  $prebuilt = Join-Path $tmp "prebuilt.o"
+  & $cc -c (Join-Path $plugDir "prebuilt.c") -o $prebuilt -I (Join-Path $root "runtime")
+  $multiExe = Join-Path $tmp "multi.exe"
+  & $luacomp build (Join-Path $plugDir "multi.lua") --plugin (Join-Path $plugDir "myplug.c") --plugin (Join-Path $plugDir "second.c") --plugin $prebuilt -o $multiExe
+  if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  plugin-multi (compile)"; $fail++ }
+  else {
+    $actual = (& $multiExe 2>&1) -join "`n"
+    $expected = (Get-Content (Join-Path $plugDir "multi.lua.expected")) -join "`n"
+    if ($actual.TrimEnd() -eq $expected.TrimEnd()) { Write-Host "ok    plugin-multi"; $pass++ }
+    else { Write-Host "FAIL  plugin-multi"; $actual | ForEach-Object { Write-Host $_ }; $fail++ }
+  }
+
+  # Cache invalidation: editing a plugin .c file must change the program.
+  $mutated = Join-Path $tmp "myplug2.c"
+  Copy-Item (Join-Path $plugDir "myplug.c") $mutated -Force
+  $cacheExe = Join-Path $tmp "plugcache.exe"
+  & $luacomp build (Join-Path $plugDir "main.lua") --plugin $mutated -o $cacheExe
+  $first = (& $cacheExe 2>&1)[1]
+  (Get-Content $mutated -Raw) -replace 'x \+ y', 'x + y + 1' | Set-Content $mutated -NoNewline
+  & $luacomp build (Join-Path $plugDir "main.lua") --plugin $mutated -o $cacheExe
+  $second = (& $cacheExe 2>&1)[1]
+  if ("$first".Trim() -eq "5" -and "$second".Trim() -eq "6") { Write-Host "ok    plugin-cache"; $pass++ }
+  else { Write-Host "FAIL  plugin-cache (got '$first' then '$second')"; $fail++ }
 }
 # Spaceforge asset regression. The build script must stage PNGs under
 # examples/bin/assets/spaceforge, and the loader must find them when the
