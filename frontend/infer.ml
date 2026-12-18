@@ -71,6 +71,17 @@ let rec type_of info e =
     | Un (Neg, a, _) -> (match type_of info a with (TBot | TInt | TFlt) as t -> t | _ -> TAny)
     | Bin ((Add | Sub | Mul | Div | Pow | IDiv | Mod) as op, a, b, _) ->
       arith op (type_of info a) (type_of info b)
+    (* and/or always yields one of its operands: if both are numeric the
+       result is numeric. TBot operands stay TAny because they may be any
+       runtime value, not just an unproven number. *)
+    | Bin ((And | Or), a, b, _) ->
+      let ta = type_of info a and tb = type_of info b in
+      if is_num_ty ta && is_num_ty tb then join ta tb else TAny
+    (* Bitwise ops have no metamethods in this runtime (there are no __band /
+       __bor / __shl entries in the MM table), so they only succeed on
+       numbers and always return integers. *)
+    | Bin ((BAnd | BOr | BXor | Shl | Shr), _, _, _) -> TInt
+    | Un (BNot, _, _) -> TInt
     | _ -> TAny
 
 let loop_ty info start step =
