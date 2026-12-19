@@ -46,9 +46,11 @@ jobs:
             echo "Tag version $version does not match manifest version $manifest_version at $commit." >&2
             exit 1
           fi
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "commit=$commit"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
 
   native:
     name: Native ${{ matrix.platform }} ${{ matrix.arch }}
