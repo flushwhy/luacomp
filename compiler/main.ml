@@ -8,7 +8,8 @@ let usage =
   "luacomp - Lua to native compiler (OCaml + LLVM)\n\n\
    usage:\n\
   \  luacomp build <main.lua> [-o out] [-O0|-O1|-O2|-O3] [--lua 5.1|5.4] [--love|--no-love]\n\
-  \                           [--gui] [--target triple] [--keep-ir] [--no-infer]\n\
+  \                           [--gui] [--target triple] [--cc auto|clang|zig]\n\
+  \                           [--keep-ir] [--no-infer]\n\
   \                           [--plugin file]... [--plain] [--verbose]\n\
   \  luacomp emit-ir <main.lua> [--lua 5.1|5.4]\n\
   \  luacomp plugin-stubs [--plugin file.c]... [-o dir]\n\
@@ -17,7 +18,8 @@ let usage =
   \  luacomp clean-cache   delete cached runtime objects\n\n\
   \  Native plugins: --plugin accepts a .c file (compiled with lr.h available,\n\
   \  register a module with LR_PLUGIN) or a .o/.a/.lib/.dll/.so library to link.\n\n\
-  \  Environment: CC=clang  LUACOMP_SANITIZE=address,undefined\n\
+  \  Environment: CC=clang  LUACOMP_CC=auto|clang|zig\n\
+  \               LUACOMP_SANITIZE=address,undefined\n\
   \               LUACOMP_ASAN=1 / LUACOMP_UBSAN=1 are short forms\n\
   \               LUACOMP_PROFILE=path / LUACOMP_ADVISOR=auto|conservative\n"
 
@@ -231,10 +233,11 @@ let resolve_target cc requested =
 let build args =
   let file = ref None and out = ref None and opt = ref "-O2" and keep = ref false
   and target = ref None and love_flag = ref None and lua_set = ref false and gui = ref false
-  and plain = ref false and verbose = ref false and plugins = ref [] in
+  and plain = ref false and verbose = ref false and plugins = ref [] and cc_choice = ref "auto" in
   let rec parse = function
     | "-o" :: output_path :: rest -> out := Some output_path; parse rest
     | "--target" :: target_value :: rest -> target := Some target_value; parse rest
+    | "--cc" :: choice :: rest -> cc_choice := String.lowercase_ascii (String.trim choice); parse rest
     | "--lua" :: dialect :: rest -> Lexer.lua51 := (dialect = "5.1"); lua_set := true; parse rest
     | "--love" :: rest -> love_flag := Some true; parse rest
     | "--no-love" :: rest -> love_flag := Some false; parse rest
@@ -263,21 +266,62 @@ let build args =
   let target = resolve_target cc !target in
   (* Guard: reject 32-bit targets here, before IR generation or any linking. *)
   if target <> "" && is_32bit target then die "32-bit targets are not supported. Use an x86_64 target.";
+  (* Pick the compiler driver. auto = clang for the host, zig cc when the
+     requested target differs from the host and zig is installed. *)
+  let cc_choice = match !cc_choice with "auto" | "clang" | "zig" as c -> c | other -> die ("unknown --cc value: " ^ other) in
+  let host = Build.capture cc [ "-dumpmachine" ] in
+  let zig_on_path = Build.capture [ "zig" ] [ "version" ] <> "" in
+  let cross = Targets.is_cross ~host ~target in
+  let musl_gate z =
+    (* zig's bundled musl lacks ucontext, which the runtime's coroutines
+       need. shortcut: reject musl outright; upgrade when zig ships it or a
+       coroutine fallback lands. *)
+    if Targets.os_of z = "linux" && contains z "musl" then
+      die "musl targets are not supported: zig's bundled musl lacks ucontext (coroutines need it). Use a -gnu target."
+  in
+  let pick_zig reason =
+    if not zig_on_path then die (reason ^ " but zig is not on PATH. Install it (see README cross-compiling).");
+    match Targets.zig_target target with
+    | Some z -> musl_gate z; Some z
+    | None -> die ("cannot map target '" ^ target ^ "' to a zig triple")
+  in
+  let zig =
+    match (cc_choice, cross) with
+    | "clang", _ -> None
+    | "zig", _ -> pick_zig "--cc zig was requested"
+    | _, true ->
+      (match Targets.zig_target target with
+       | Some z when zig_on_path -> musl_gate z; Some z
+       | Some _ ->
+         prerr_endline "luacomp: target differs from the host and zig is not installed; trying clang (cross-linking may fail without a cross toolchain)";
+         None
+       | None -> None)
+    | _ -> None
+  in
+  if
+    (match zig with Some z -> Targets.os_of z = "macos" | None -> false)
+    && (love || !gui)
+  then
+    die "--gui/--love cross-compilation is only supported for Windows and Linux targets (the macOS target lacks the GUI/audio libraries).";
+  let cc = if zig = None then cc else [ "zig"; "cc" ] in
   let win = target <> "" && (contains target "windows" || contains target "mingw") in
   let out =
     match !out with Some output_name -> output_name | None -> Filename.remove_extension (Filename.basename file)
   in
-  let out = if win && not (Filename.check_suffix out ".exe") then out ^ ".exe" else out in
+  let out = if Targets.exe_suffix target = ".exe" && not (Filename.check_suffix out ".exe") then out ^ ".exe" else out in
   Ui.banner
     (Printf.sprintf "%s %s %s" (Filename.basename file) (Ui.glyph_arrow ()) out)
     (String.concat (" " ^ Ui.dot () ^ " ")
        ([ (if !Lexer.lua51 then "Lua 5.1" else "Lua 5.4") ]
+        @ (if zig <> None then [ "zig cc" ] else [])
         @ (if love then [ "LÖVE runtime" ] else [])
         @ [ (if target = "" then "native" else target); !opt ]));
   (* Generate IR first, then hand it to the native build and cache. *)
   let ir = compile_to_ir ~love file in
   let cfg =
-    { Build.cc; opt = !opt; target; win; mingw = contains target "mingw"; love;
+    { Build.cc; opt = !opt; target; zig_target = zig; win;
+      mingw = win && (contains target "mingw" || (match zig with Some z -> contains z "windows" | None -> false));
+      love;
       lua51 = !Lexer.lua51; gui = !gui; verbose = !verbose;
       sanitize = Build.sanitizers (); profile = Build.training_profile ();
       advisor = Build.advisor_mode (); plugins = !plugins }

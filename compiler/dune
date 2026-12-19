@@ -1,9 +1,24 @@
+(library
+ (name targets)
+ (modules targets))
+
 (executable
  (name main)
- (libraries frontend backend unix threads.posix)
+ (modules (:standard \ targets_test targets))
+ (libraries frontend backend unix threads.posix targets)
  (foreign_stubs
   (language c)
   (names console)))
+
+(executable
+ (name targets_test)
+ (modules targets_test)
+ (libraries targets))
+
+(rule
+ (alias runtest)
+ (action
+  (run %{exe:targets_test.exe})))
 
 (rule
  (targets runtime_src.ml)

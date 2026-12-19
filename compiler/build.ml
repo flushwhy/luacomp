@@ -4,6 +4,7 @@ type cfg = {
   cc : string list;
   opt : string;
   target : string;
+  zig_target : string option;  (* Some z: compile and link with "zig cc -target z" *)
   win : bool;
   mingw : bool;
   love : bool;
@@ -237,8 +238,14 @@ let sources cfg =
        if Filename.check_suffix name ".c" && (cfg.love || not (is_love_src name)) then Some name else None)
     Runtime_src.files
 
+(* clang wants "--target=<triple>"; zig cc wants its own "-target <zig-triple>". *)
+let target_flags cfg =
+  match cfg.zig_target with
+  | Some z -> [ "-target"; z ]
+  | None -> if cfg.target = "" then [] else [ "--target=" ^ cfg.target ]
+
 let flags_for cfg ~lto name =
-  (cfg.opt :: "-w" :: (if cfg.target = "" then [] else [ "--target=" ^ cfg.target ]))
+  (cfg.opt :: "-w" :: target_flags cfg)
   @ (if cfg.lua51 then [ "-DLUA51=1" ] else [])
   @ (if name = "lib_base.c" && cfg.love then [ "-DLR_LOVE=1" ] else [])
   @ (if cfg.profile then [ "-DLR_PROFILE=1" ] else [])
@@ -261,7 +268,11 @@ let ensure_sources root digest =
   dir
 
 let object_path root ~version ~digest cfg ~lto name =
-  let key = String.concat "|" (digest :: version :: name :: flags_for cfg ~lto name) in
+  let key =
+    String.concat "|"
+      (digest :: version :: name :: Targets.cc_cache_tag cfg.cc cfg.zig_target
+       :: flags_for cfg ~lto name)
+  in
   root // "obj" // (Filename.remove_extension name ^ "-" ^ String.sub (Digest.to_hex (Digest.string key)) 0 12 ^ ".o")
 
 let compile_all cfg root ~version ~digest ~src_dir ~lto =
@@ -299,7 +310,7 @@ let compile_all cfg root ~version ~digest ~src_dir ~lto =
 (* ---------- link ---------- *)
 
 let link cfg ~lto ~objects ~ir_file ~out ~log ~thin_cache ?(extra = []) =
-  let target_flags = if cfg.target = "" then [] else [ "--target=" ^ cfg.target ] in
+  let target_flags = target_flags cfg in
   let libs =
     (if cfg.win then [] else [ "-lm" ])
     @ (if cfg.win && cfg.love && cfg.mingw then [ "-luser32"; "-lgdi32"; "-lwinmm" ] else [])
@@ -409,7 +420,10 @@ let native_build cfg ~ir ~out ~keep =
         else Error (first_lines 25 (read_text log_file))
     in
     let result =
-      if cfg.opt = "-O0" then attempt false
+      (* zig bundles its own lld; -flto=thin passthrough is untested and the
+         failed first attempt costs a full link, so go straight to the
+         standard linker for cross builds. *)
+      if cfg.opt = "-O0" || cfg.zig_target <> None then attempt false
       else
         match attempt true with
         | Ok () -> Ok ()
@@ -464,6 +478,12 @@ let doctor cc =
   if triple <> "" then say true "target" triple;
   let lld = lld_version () in
   say (lld <> "") "lld" (if lld <> "" then "found (needed for ThinLTO)" else "not found: builds fall back to slower code");
+  let zig = first_line (capture [ "zig" ] [ "version" ]) in
+  say (zig <> "") "zig"
+    (if zig = "" then "not found (optional: cross-compile to Windows/Linux, see README)"
+     else Printf.sprintf
+       "%s - cross ready: --cc zig --target x86_64-windows-gnu | x86_64-linux-gnu | aarch64-linux-gnu (musl targets unsupported: no ucontext)"
+       zig);
   let sanitize = sanitizers () in
   say (sanitize <> []) "sanitize"
     (if sanitize = [] then "off (set LUACOMP_SANITIZE=address to enable)"
