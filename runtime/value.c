@@ -77,7 +77,8 @@ void lr_profile_event(int64_t id, int32_t outcome) {
 
 static const char *mm_names[MM_COUNT] = {
   "__index", "__newindex", "__call", "__unm", "__concat", "__len", "__eq", "__lt", "__le",
-  "__tostring", "__metatable", "__add", "__sub", "__mul", "__div", "__mod", "__pow", "__idiv"
+  "__tostring", "__metatable", "__add", "__sub", "__mul", "__div", "__mod", "__pow", "__idiv",
+  "__gc"
 };
 
 void lr_init(void) {

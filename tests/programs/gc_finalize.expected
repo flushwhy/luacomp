@@ -1,0 +1,8 @@
+finalized	table
+after simple
+once
+after once
+resurrected
+kept	true
+after resurrection
+lua: error in __gc metamethod: gc_finalize.lua:42: gc boom
