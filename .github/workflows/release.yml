@@ -169,7 +169,7 @@ jobs:
           set -euo pipefail
           package="dist/packages/luacomp_${{ needs.validate-release.outputs.version }}_amd64.deb"
           dpkg-deb --info "$package" >/dev/null
-          sudo apt-get install -y "$package"
+          sudo apt-get install -y "./$package"
           test "$(command -v luacomp)" = /usr/bin/luacomp
           luacomp --help >/dev/null
       - uses: actions/upload-artifact@v4
