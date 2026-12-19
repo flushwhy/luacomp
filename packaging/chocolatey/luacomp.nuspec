@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>luacomp</id>
+    <version>__VERSION__</version>
+    <title>LuaComp</title>
+    <authors>flushwhy</authors>
+    <owners>flushwhy</owners>
+    <licenseUrl>https://github.com/flushwhy/luacomp/blob/main/LICENSE</licenseUrl>
+    <projectUrl>https://github.com/flushwhy/luacomp</projectUrl>
+    <docsUrl>https://github.com/flushwhy/luacomp#readme</docsUrl>
+    <bugTrackerUrl>https://github.com/flushwhy/luacomp/issues</bugTrackerUrl>
+    <iconUrl>https://github.com/flushwhy.png</iconUrl>
+    <projectSourceUrl>https://github.com/flushwhy/luacomp</projectSourceUrl>
+    <packageSourceUrl>https://github.com/flushwhy/luacomp/tree/main/packaging/chocolatey</packageSourceUrl>
+    <releaseNotes>https://github.com/flushwhy/luacomp/releases</releaseNotes>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <description>LuaComp is a native Lua research compiler. Windows builds require llvm-mingw at runtime for the clang and linker toolchain.</description>
+    <summary>Native Lua compiler</summary>
+    <tags>lua compiler llvm developer-tools</tags>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

@@ -218,6 +218,10 @@ LuaComp's longer-term compiler intelligence direction is documented in [`docs/LU
 
 A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve that folder with any static file server.
 
+## Releases and packages
+
+Version tags (`vX.Y.Z`) build native Linux, macOS, and Windows releases with OCaml 5.3. GitHub releases include ZIP bundles, Debian/RPM packages, the Windows installer, a Chocolatey `.nupkg`, and `SHA256SUMS`. Debian/RPM packages depend on `clang` and `lld`. The Chocolatey package requires `llvm-mingw` on `PATH` for the Windows C toolchain. Optional publishing uses `CHOCOLATEY_API_KEY` and `HOMEBREW_TAP_TOKEN` repository secrets; Release Please uses `RELEASE_PLEASE_TOKEN` (or the default GitHub token).
+
 ## Tests
 
 Run `tests\run.ps1` on Windows or `make test` on Linux. That runs 53 small programs. The long-standing `meta` and `typed` failures are fixed.

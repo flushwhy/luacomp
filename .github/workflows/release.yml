@@ -1,0 +1,320 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Existing release tag to rebuild (for example v1.2.3)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate tag and manifest version
+        id: release
+        env:
+          RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          git fetch --force --no-tags origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$commit" != "$GITHUB_SHA" ]]; then
+            echo "Tag does not resolve to the pushed event commit." >&2
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          manifest_version="$(git show "$commit:.release-please-manifest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["."])')"
+          if [[ "$version" != "$manifest_version" ]]; then
+            echo "Tag version $version does not match manifest version $manifest_version at $commit." >&2
+            exit 1
+          fi
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "commit=$commit"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+  native:
+    name: Native ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: validate-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - platform: macos
+            arch: arm64
+            runner: macos-latest
+          - platform: windows
+            arch: amd64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-release.outputs.commit }}
+      - name: Install Linux toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld zip
+      - name: Install macOS LLVM
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+      - name: Install Windows LLVM
+        if: runner.os == 'Windows'
+        run: choco install llvm -y
+      - uses: ocaml/setup-ocaml@v3
+        if: runner.os != 'Windows'
+        with:
+          ocaml-compiler: "5.3"
+      - uses: ocaml/setup-ocaml@v3
+        if: runner.os == 'Windows'
+        with:
+          ocaml-compiler: "5.3"
+          windows-compiler: msvc
+      - name: Install dune
+        run: opam install dune --yes
+      - name: Build and test native compiler
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          clang --version
+          lld --version
+          opam exec -- make
+          opam exec -- sh tests/run.sh
+          opam exec -- sh examples/build.sh
+      - name: Build and test native compiler (MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang --version
+          lld-link --version
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\build.ps1
+      - name: Package Linux or macOS archives
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0755 luacomp "dist/luacomp-${{ matrix.platform }}-${{ matrix.arch }}"
+          if [[ "${{ matrix.platform }}" == linux && "${{ matrix.arch }}" == amd64 ]]; then
+            sh scripts/package.sh dist linux
+          elif [[ "${{ matrix.platform }}" == linux ]]; then
+            sh scripts/package.sh dist linux-arm64
+          else
+            sh scripts/package.sh dist macos
+            sh scripts/package.sh dist macos-arm64
+          fi
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -OutDir dist -Platform windows
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        run: choco install innosetup -y
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item .\luacomp.exe dist/luacomp.exe
+          $version = '${{ needs.validate-release.outputs.version }}'
+          iscc "/DMyAppVersion=$version" "packaging/luacomp.iss"
+          if (!(Test-Path "dist/luacomp-$version-windows-amd64-setup.exe")) { throw 'Windows installer was not created.' }
+          Remove-Item dist/luacomp.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  linux-packages:
+    needs: [validate-release, native]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-release.outputs.commit }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-linux-*
+          merge-multiple: true
+          path: dist
+      - name: Build Debian and RPM packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev rpm
+          bash scripts/package-linux.sh '${{ needs.validate-release.outputs.version }}'
+      - name: Smoke-test amd64 Debian install
+        run: |
+          set -euo pipefail
+          package="dist/packages/luacomp_${{ needs.validate-release.outputs.version }}_amd64.deb"
+          dpkg-deb --info "$package" >/dev/null
+          sudo apt-get install -y "$package"
+          test "$(command -v luacomp)" = /usr/bin/luacomp
+          luacomp --help >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/packages/*
+          if-no-files-found: error
+          retention-days: 1
+
+  github-release:
+    needs: [validate-release, native, linux-packages, chocolatey-package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*"
+          merge-multiple: true
+          path: dist
+      - name: Verify assets and generate checksums
+        run: |
+          set -euo pipefail
+          test -n "$(find dist -maxdepth 1 -type f -print -quit)"
+          find dist -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > dist/SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --generate-notes --verify-tag
+          fi
+
+  chocolatey-package:
+    needs: [validate-release, native]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-release.outputs.commit }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-amd64
+          path: dist
+      - name: Build Chocolatey package
+        shell: pwsh
+        env:
+          TAG: ${{ needs.validate-release.outputs.tag }}
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          $hash = (Get-FileHash 'dist/luacomp-windows.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $stage = Join-Path $env:RUNNER_TEMP 'luacomp-choco'
+          New-Item -ItemType Directory -Force (Join-Path $stage 'tools') | Out-Null
+          Copy-Item packaging/chocolatey/luacomp.nuspec (Join-Path $stage 'luacomp.nuspec')
+          Copy-Item packaging/chocolatey/tools/*.ps1 (Join-Path $stage 'tools')
+          $nuspecPath = Join-Path $stage 'luacomp.nuspec'
+          $nuspec = (Get-Content $nuspecPath -Raw).Replace('__VERSION__', $env:VERSION)
+          Set-Content $nuspecPath $nuspec -NoNewline
+          $installPath = Join-Path $stage 'tools/chocolateyInstall.ps1'
+          $install = (Get-Content $installPath -Raw).Replace('__TAG__', $env:TAG).Replace('__SHA256__', $hash)
+          Set-Content $installPath $install -NoNewline
+          choco pack $nuspecPath --outputdirectory .
+          if (!(Test-Path "luacomp.$env:VERSION.nupkg")) { throw 'Chocolatey package was not created.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chocolatey-package
+          path: luacomp.*.nupkg
+          if-no-files-found: error
+          retention-days: 1
+
+  chocolatey-publish:
+    needs: [validate-release, github-release, chocolatey-package]
+    runs-on: windows-latest
+    env:
+      HAS_CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY != '' }}
+    steps:
+      - name: Skip Chocolatey push when no API key is configured
+        if: env.HAS_CHOCOLATEY_API_KEY != 'true'
+        run: Write-Host 'CHOCOLATEY_API_KEY is not configured; package was attached to GitHub Release but will not be pushed.'
+        shell: pwsh
+      - uses: actions/download-artifact@v4
+        if: env.HAS_CHOCOLATEY_API_KEY == 'true'
+        with:
+          name: chocolatey-package
+      - name: Publish to Chocolatey Community Repository
+        if: env.HAS_CHOCOLATEY_API_KEY == 'true'
+        env:
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+        run: choco push "luacomp.${{ needs.validate-release.outputs.version }}.nupkg" --source https://push.chocolatey.org/ --api-key "$env:CHOCOLATEY_API_KEY"
+        shell: pwsh
+
+  homebrew:
+    needs: [validate-release, github-release]
+    runs-on: ubuntu-latest
+    env:
+      HAS_HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+    steps:
+      - name: Skip tap update when no token is configured
+        if: env.HAS_HOMEBREW_TAP_TOKEN != 'true'
+        run: echo 'HOMEBREW_TAP_TOKEN is not configured; tap update will be skipped.'
+      - name: Checkout repository
+        if: env.HAS_HOMEBREW_TAP_TOKEN == 'true'
+        uses: actions/checkout@v4
+      - name: Update Homebrew tap
+        if: env.HAS_HOMEBREW_TAP_TOKEN == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$TAG" --pattern 'luacomp-linux.zip' --dir dist
+          gh release download "$TAG" --pattern 'luacomp-linux-arm64.zip' --dir dist
+          gh release download "$TAG" --pattern 'luacomp-macos-arm64.zip' --dir dist
+          linux_amd64="$(sha256sum dist/luacomp-linux.zip | cut -d' ' -f1)"
+          linux_arm64="$(sha256sum dist/luacomp-linux-arm64.zip | cut -d' ' -f1)"
+          macos_arm64="$(sha256sum dist/luacomp-macos-arm64.zip | cut -d' ' -f1)"
+          formula="$(sed \
+            -e "s/__VERSION__/$VERSION/g" \
+            -e "s/__LINUX_AMD64_SHA256__/$linux_amd64/g" \
+            -e "s/__LINUX_ARM64_SHA256__/$linux_arm64/g" \
+            -e "s/__MACOS_ARM64_SHA256__/$macos_arm64/g" \
+            packaging/homebrew/luacomp.rb.tmpl)"
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/flushwhy/tap.git" "$RUNNER_TEMP/tap"
+          mkdir -p "$RUNNER_TEMP/tap/Formula"
+          printf '%s\n' "$formula" > "$RUNNER_TEMP/tap/Formula/luacomp.rb"
+          cd "$RUNNER_TEMP/tap"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/luacomp.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "luacomp ${VERSION}"
+            git push
+          fi

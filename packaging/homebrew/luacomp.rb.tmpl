@@ -1,0 +1,33 @@
+class Luacomp < Formula
+  desc "Native Lua research compiler"
+  homepage "https://github.com/flushwhy/luacomp"
+  version "__VERSION__"
+  license "GPL-3.0-only"
+  depends_on "llvm"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/flushwhy/luacomp/releases/download/v#{version}/luacomp-macos-arm64.zip"
+      sha256 "__MACOS_ARM64_SHA256__"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/flushwhy/luacomp/releases/download/v#{version}/luacomp-linux-arm64.zip"
+      sha256 "__LINUX_ARM64_SHA256__"
+    end
+    on_intel do
+      url "https://github.com/flushwhy/luacomp/releases/download/v#{version}/luacomp-linux.zip"
+      sha256 "__LINUX_AMD64_SHA256__"
+    end
+  end
+
+  def install
+    bin.install "luacomp"
+  end
+
+  test do
+    system "#{bin}/luacomp", "--help"
+  end
+end
