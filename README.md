@@ -97,20 +97,22 @@ An opt-in profile can guide optional fast paths. Build a training binary with `L
 
 ## Cross-compiling (macOS/Linux -> Windows / Linux)
 
-Install [zig](https://ziglang.org) once and luacomp uses `zig cc` automatically whenever
-`--target` differs from the host (system clang/lld stays the default for native builds):
+Install [zig](https://ziglang.org) and build for another target with `--cc zig`:
 
     brew install zig                                    # macOS; or your package manager
-    luacomp build game.lua --target x86_64-windows-gnu -o game.exe
-    luacomp build game.lua --target x86_64-linux-gnu    -o game
-    luacomp build game.lua --cc zig --target aarch64-linux-gnu -o game-arm64
+    luacomp build game.lua --cc zig --target x86_64-windows-gnu -o game.exe
+    luacomp build game.lua --cc zig --target x86_64-linux-gnu    -o game
+    luacomp build game.lua --cc zig --target aarch64-linux-gnu  -o game-arm64
 
-`--cc auto|clang|zig` picks the driver explicitly (`LUACOMP_CC` does the same); `auto`
-is the default. Targets map to zig triples: `*-windows-*` -> `*-windows-gnu`,
-`*-linux-gnu` -> `*-linux-gnu`, `*-linux-musl` -> `*-linux-musl`. Cross objects are
-cached separately from native ones. `luacomp doctor` reports whether zig is detected.
-Notes: musl targets are rejected (zig's bundled musl lacks ucontext, which coroutines
-need — use `-gnu`); `--gui`/`--love` cross builds are supported for Windows targets.
+`--cc auto|clang|zig` picks the driver; `LUACOMP_CC` sets the same thing and `--cc`
+wins. `auto` (the default) keeps system clang/lld for every normal build and only
+falls back to zig when clang is missing — first a bundled `toolchain/zig` directory
+next to the `luacomp` binary, then `zig` on PATH. Targets map to zig triples:
+`*-windows-*` -> `*-windows-gnu`, `*-linux-gnu` -> `*-linux-gnu`, `*-linux-musl` ->
+`*-linux-musl`. Cross objects are cached separately from native ones. `luacomp
+doctor` reports whether zig is detected. Notes: musl targets are rejected (zig's
+bundled musl lacks ucontext, which coroutines need — use `-gnu`); `--gui`/`--love`
+cross builds are supported for Windows targets.
 
 ## Two dialects
 
