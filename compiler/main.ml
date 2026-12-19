@@ -375,4 +375,5 @@ let () =
     let size = Build.dir_size root in
     Build.rm_rf root;
     Printf.printf "removed %s (%s)\n" root (Ui.fmt_size size)
+  | [ "--help" ] | [ "-h" ] | [ "help" ] -> print_string usage
   | _ -> prerr_string usage; exit 2
