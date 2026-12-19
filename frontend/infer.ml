@@ -215,7 +215,7 @@ let run (chunks : func list) (res : Resolve.info) ~lua51 ~enabled ~ignore_escape
       List.iter expr exprs;
       if Hashtbl.mem by_fid !cur_fid then
         set_ret !cur_fid (match exprs with [ e ] when not (is_multi e) -> type_of info e | _ -> TAny)
-    | Break -> ()
+    | Break | Goto _ | Label _ -> ()
     | Do b -> block b
     | LocalFunc (d, current_func) -> set d.did TAny; func current_func
   in

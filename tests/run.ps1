@@ -68,6 +68,18 @@ if (Test-Path (Join-Path $plugDir "myplug.c")) {
   if ("$first".Trim() -eq "5" -and "$second".Trim() -eq "6") { Write-Host "ok    plugin-cache"; $pass++ }
   else { Write-Host "FAIL  plugin-cache (got '$first' then '$second')"; $fail++ }
 }
+
+# goto/label compile-error regressions: invalid programs must fail with the
+# documented message instead of emitting broken code.
+$gotoBad = Join-Path $root "tests\goto_invalid"
+if (Test-Path $gotoBad) {
+  foreach ($f in Get-ChildItem (Join-Path $gotoBad "*.lua")) {
+    $expected = (Get-Content ($f.FullName -replace '\.lua$', '.expected') -Raw).Trim()
+    $out = (& $luacomp build $f.FullName -o (Join-Path $tmp "bad.exe") 2>&1 | Out-String) -replace '\s+', ' '
+    if ($LASTEXITCODE -ne 0 -and $out.Contains($expected)) { Write-Host "ok    goto_invalid/$($f.BaseName)"; $pass++ }
+    else { Write-Host "FAIL  goto_invalid/$($f.BaseName)"; $fail++ }
+  }
+}
 # Spaceforge asset regression. The build script must stage PNGs under
 # examples/bin/assets/spaceforge, and the loader must find them when the
 # executable is started from examples/bin or from the repository root.

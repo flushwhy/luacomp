@@ -256,8 +256,12 @@ and stat state =
       Some (LocalFunc (d, funcbody state l false))
     end else Some (localstat state l)
   | Lexer.Kw "break" -> adv state; Some Break
-  | Lexer.Kw "goto" -> fail state "goto is not supported yet"
-  | Lexer.Sym "::" -> fail state "labels are not supported yet"
+  | Lexer.Kw "goto" -> adv state; Some (Goto (expect_name state, l))
+  | Lexer.Sym "::" ->
+    adv state;
+    let name = expect_name state in
+    expect_sym state "::";
+    Some (Label (name, l))
   | _ -> Some (exprstat state l)
 
 and funcstat state l =

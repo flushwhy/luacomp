@@ -108,7 +108,7 @@ let all_functions root =
     | GenFor (_, values, body, _) -> List.iter expression values; block body
     | Do body -> block body
     | LocalFunc (_, func) -> add func; block func.body
-    | Break -> ()
+    | Break | Goto _ | Label _ -> ()
   and block statements = List.iter statement statements
   in
   add root;

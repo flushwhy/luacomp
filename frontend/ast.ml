@@ -48,6 +48,8 @@ and stmt =
   | GenFor of decl list * expr list * block * int
   | Return of expr list * int
   | Break
+  | Goto of string * int
+  | Label of string * int
   | Do of block
   | LocalFunc of decl * func
 

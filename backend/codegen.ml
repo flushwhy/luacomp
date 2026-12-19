@@ -136,7 +136,7 @@ let entry_code fn_state (f : func) =
 let new_fs module_state f =
   { module_state; fn = f; body = Buffer.create 1024; allocas = Buffer.create 256;
     declared = Hashtbl.create 8; tmp = 0; terminated = false; breaks = [];
-    upvals = Hashtbl.create 8; ret_ty = None }
+    label_scopes = []; upvals = Hashtbl.create 8; ret_ty = None }
 
 let gen_fast_comparison module_state (f : func) comparison =
   let symbol = variant_symbol f.fid FastCompare in

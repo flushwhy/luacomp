@@ -93,7 +93,7 @@ let run (chunks : func list) : info =
       List.iter expr es;
       push_scope (); List.iter declare ds; block body; pop_scope ()
     | Return (es, _) -> List.iter expr es
-    | Break -> ()
+    | Break | Goto _ | Label _ -> ()
     | Do b -> scoped b
     | LocalFunc (decl_item, current_func) -> declare decl_item; Hashtbl.replace local_fns decl_item.did current_func; func current_func
   in
