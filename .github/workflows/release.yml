@@ -135,7 +135,9 @@ jobs:
       - name: Package Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -OutDir dist -Platform windows
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -OutDir dist -Platform windows
       - name: Install Inno Setup
         if: runner.os == 'Windows'
         run: choco install innosetup -y
@@ -143,6 +145,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item .\luacomp.exe dist/luacomp.exe
           $version = '${{ needs.validate-release.outputs.version }}'
           iscc "/DMyAppVersion=$version" "packaging/luacomp.iss"
@@ -169,6 +172,8 @@ jobs:
           path: dist
       - name: Build Debian and RPM packages
         run: |
+          set -euo pipefail
+          mkdir -p dist
           sudo apt-get update
           sudo apt-get install -y dpkg-dev rpm
           bash scripts/package-linux.sh '${{ needs.validate-release.outputs.version }}'
@@ -201,6 +206,7 @@ jobs:
       - name: Verify assets and generate checksums
         run: |
           set -euo pipefail
+          mkdir -p dist
           test -n "$(find dist -maxdepth 1 -type f -print -quit)"
           find dist -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > dist/SHA256SUMS
           (cd dist && sha256sum -c SHA256SUMS)
