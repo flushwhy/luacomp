@@ -9,6 +9,7 @@ out_dir=$1
 platform=$2
 
 mkdir -p "$out_dir"
+out_dir=$(CDPATH= cd -- "$out_dir" && pwd)
 if ! command -v zip >/dev/null 2>&1; then
   echo "zip not found" >&2
   exit 1
