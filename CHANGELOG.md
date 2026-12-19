@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/flushwhy/luacomp/compare/v0.2.0...v0.2.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* resolve absolute output path in package.sh ([c28939c](https://github.com/flushwhy/luacomp/commit/c28939cb14bcc1aaad48e5d64861d0119f392705))
+
 ## [0.2.0](https://github.com/flushwhy/luacomp/compare/v0.1.0...v0.2.0) (2026-12-19)
 
 
