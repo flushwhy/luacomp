@@ -103,7 +103,9 @@ jobs:
         run: |
           set -euo pipefail
           clang --version
-          lld --version
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            ld.lld --version
+          fi
           opam exec -- make
           opam exec -- sh tests/run.sh
           opam exec -- sh examples/build.sh
