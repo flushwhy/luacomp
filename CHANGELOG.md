@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/flushwhy/luacomp/compare/v0.2.1...v0.2.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* support --help in CLI and allow exit 2 in deb smoke test ([427d8cd](https://github.com/flushwhy/luacomp/commit/427d8cdd6566576769a74ac9dd682041c5636d7d))
+
 ## [0.2.1](https://github.com/flushwhy/luacomp/compare/v0.2.0...v0.2.1) (2026-12-19)
 
 
