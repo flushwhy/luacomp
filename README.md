@@ -220,7 +220,7 @@ A no-build site lives in `site/`. Open `site/index.html` in a browser, or serve 
 
 ## Releases and packages
 
-Version tags (`vX.Y.Z`) build native Linux, macOS, and Windows releases with OCaml 5.3. GitHub releases include ZIP bundles, Debian/RPM packages, the Windows installer, a Chocolatey `.nupkg`, and `SHA256SUMS`. Debian/RPM packages depend on `clang` and `lld`. The Chocolatey package requires `llvm-mingw` on `PATH` for the Windows C toolchain. Optional publishing uses `CHOCOLATEY_API_KEY` and `HOMEBREW_TAP_TOKEN` repository secrets; Release Please uses `RELEASE_PLEASE_TOKEN` (or the default GitHub token).
+Version tags (`vX.Y.Z`) build native Linux, macOS, and Windows releases with OCaml 5.3. GitHub releases include ZIP bundles, Debian/RPM packages, a Chocolatey `.nupkg`, and `SHA256SUMS`. Debian/RPM packages depend on `clang` and `lld`. The Chocolatey package requires `llvm-mingw` on `PATH` for the Windows C toolchain. Optional publishing uses `CHOCOLATEY_API_KEY` and `HOMEBREW_TAP_TOKEN` repository secrets; Release Please uses `RELEASE_PLEASE_TOKEN` (or the default GitHub token).
 
 ## Tests
 
