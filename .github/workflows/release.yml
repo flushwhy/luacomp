@@ -148,7 +148,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item .\luacomp.exe dist/luacomp.exe
           $version = '${{ needs.validate-release.outputs.version }}'
-          iscc "/DMyAppVersion=$version" "packaging/luacomp.iss"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'ISCC.exe not found.' }
+          & $iscc "/DMyAppVersion=$version" "packaging/luacomp.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE." }
           if (!(Test-Path "dist/luacomp-$version-windows-amd64-setup.exe")) { throw 'Windows installer was not created.' }
           Remove-Item dist/luacomp.exe
       - uses: actions/upload-artifact@v4
