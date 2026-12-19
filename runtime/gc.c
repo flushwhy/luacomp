@@ -106,8 +106,9 @@ void *gc_alloc(size_t size, int kind) {
 static void mark_ptr(void *p) {
   if (!p || !set_has(p)) return;
   GCHdr *h = HDR(p);
-  if (h->mark) return;
-  h->mark = 1;
+  /* mark bit 1 = live this cycle; bit 2 = finalizer already ran. */
+  if (h->mark & 1) return;
+  h->mark |= 1;
   if (msp == mcap) {
     mcap = mcap ? mcap * 2 : 1024;
     mstack = realloc(mstack, mcap * sizeof(void *));
@@ -174,18 +175,55 @@ static void free_obj(GCHdr *h) {
   free(h);
 }
 
+/* ---------- __gc finalizers ---------- */
+
+/* Unmarked tables whose metatable has __gc are queued instead of freed.
+   The finalized bit (mark & 2) guarantees one invocation per object, so a
+   resurrected object is later freed silently instead of looping. */
+static Table **finq;
+static size_t finq_n, finq_cap;
+
+static void finq_push(Table *t) {
+  if (finq_n == finq_cap) {
+    finq_cap = finq_cap ? finq_cap * 2 : 16;
+    finq = realloc(finq, finq_cap * sizeof *finq);
+  }
+  finq[finq_n++] = t;
+}
+
+static int finalizable(Table *t) {
+  return t->meta && truthy_v(table_getstr(t->meta, lr_mm[MM_GC].v.s));
+}
+
 void gc_collect(void) {
   if (gc_stopped) return;
   jmp_buf regs;
   setjmp(regs);
   live_ext = 0;
   mark_all();
+  /* Keep finalizable tables' metatables (and their __gc closures) alive for
+     this cycle; the free pass below must not read a freed metatable. */
+  for (GCHdr *h = all_objs; h; h = h->next)
+    if (!(h->mark & 1) && h->kind == K_TABLE) {
+      Table *t = (Table *)(h + 1);
+      if (!(h->mark & 2) && finalizable(t)) {
+        if (t->meta) mark_ptr(t->meta);
+        drain();
+      }
+    }
   GCHdr **pp = &all_objs;
   int64_t live = 0;
   size_t count = 0;
   while (*pp) {
     GCHdr *h = *pp;
-    if (h->mark) { h->mark = 0; live += (int64_t)(sizeof(GCHdr) + h->size); count++; pp = &h->next; }
+    if (h->mark & 1) { h->mark &= ~1; live += (int64_t)(sizeof(GCHdr) + h->size); count++; pp = &h->next; }
+    else if (h->kind == K_TABLE && !(h->mark & 2) && finalizable((Table *)(h + 1))) {
+      h->mark |= 2;
+      finq_push((Table *)(h + 1));
+      live += (int64_t)(sizeof(GCHdr) + h->size);
+      count++;
+      pp = &h->next;
+    }
     else { *pp = h->next; free_obj(h); }
   }
   size_t cap = 4096;
@@ -198,4 +236,32 @@ void gc_collect(void) {
   bytes = live + live_ext;
   threshold = bytes * 2 > (8 << 20) ? bytes * 2 : (8 << 20);
   (void)regs;
+
+  /* Run queued finalizers with collection suspended. lr_R is preserved so
+     results pending between a call and its store survive the finalizers. */
+  int was_stopped = gc_stopped;
+  gc_stopped = 1;
+  size_t rbytes = (size_t)lr_Rcap * sizeof(Value);
+  Value *saved_R = finq_n ? malloc(rbytes) : NULL;
+  if (saved_R) memcpy(saved_R, lr_R, rbytes);
+  for (size_t i = 0; i < finq_n; i++) {
+    Table *t = finq[i];
+    Value obj = tab_v(t);
+    Value fn = *table_getstr(t->meta, lr_mm[MM_GC].v.s);
+    ErrJmp j;
+    j.prev = lr_err_top;
+    lr_err_top = &j;
+    if (setjmp(j.jb) == 0) {
+      lr_calln(&fn, &obj, 1);
+      lr_err_top = j.prev;
+    } else {
+      lr_err_top = j.prev;
+      LStr *s = lr_tostr(&lr_errval);
+      fflush(stdout);
+      fprintf(stderr, "lua: error in __gc metamethod: %s\n", s->data);
+    }
+  }
+  finq_n = 0;
+  if (saved_R) { memcpy(lr_R, saved_R, rbytes); free(saved_R); }
+  gc_stopped = was_stopped;
 }

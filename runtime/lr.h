@@ -106,7 +106,7 @@ int table_next(Table *t, Value *key, Value *val);
 /* value.c */
 enum { MM_INDEX, MM_NEWINDEX, MM_CALL, MM_UNM, MM_CONCAT, MM_LEN, MM_EQ, MM_LT, MM_LE,
        MM_TOSTRING, MM_METATABLE, MM_ADD, MM_SUB, MM_MUL, MM_DIV, MM_MOD, MM_POW, MM_IDIV,
-       MM_COUNT };
+       MM_GC, MM_COUNT };
 
 typedef struct ErrJmp { jmp_buf jb; struct ErrJmp *prev; int32_t depth; } ErrJmp;
 
