@@ -1,0 +1,19 @@
+file
+true	15
+closed file
+line1
+line2
+42
+true
+nil
+24
+nil	no-such-file-here-1234: No such file or directory
+false	fileio.lua:25: attempt to use a closed file
+nil	nil	file	file
+L:line1
+L:line2
+L:42
+L:appended
+true	4	2
+6
+line2
