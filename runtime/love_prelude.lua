@@ -55,11 +55,15 @@ function g.draw(drawable, ...)
   x = x or 0; y = y or 0; r = r or 0; sx = sx or 1; sy = sy or sx; ox = ox or 0; oy = oy or 0
   local qx, qy, qw, qh = 0, 0, drawable._w, drawable._hh
   if quad then qx, qy, qw, qh = quad.x, quad.y, quad.w, quad.h end
-  g._drawimg(drawable._h, qx, qy, qw, qh, x, y, r, sx, sy, ox, oy)
+  if drawable._iscanvas then
+    g._drawcanvas(drawable._h, qx, qy, qw, qh, x, y, r, sx, sy, ox, oy)
+  else
+    g._drawimg(drawable._h, qx, qy, qw, qh, x, y, r, sx, sy, ox, oy)
+  end
 end
 
-function g.newCanvas() error("canvases are not supported yet", 2) end
-function g.setCanvas() end
+function g.newCanvas(w, h) return g._canvasnew(w, h) end
+function g.setCanvas(c) g._setcanvas(c) end
 function g.setScissor() end
 function g.setShader() end
 

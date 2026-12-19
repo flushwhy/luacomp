@@ -80,6 +80,22 @@ if (Test-Path $gotoBad) {
     else { Write-Host "FAIL  goto_invalid/$($f.BaseName)"; $fail++ }
   }
 }
+# Canvas self-check. Offscreen RGBA rendering, alpha retention, drawable
+# source, and release guards, run headless.
+$canvasDir = Join-Path $root "tests\canvas"
+if (Test-Path (Join-Path $canvasDir "main.lua")) {
+  $exe = Join-Path $tmp "canvastest.exe"
+  & $luacomp build (Join-Path $canvasDir "main.lua") -o $exe
+  if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  canvas (compile)"; $fail++ }
+  else {
+    $env:CANVAS_SELFTEST = "1"; $env:LOVE_FRAMES = "1"
+    $output = @(& $exe 2>&1); $code = $LASTEXITCODE
+    Remove-Item Env:CANVAS_SELFTEST, Env:LOVE_FRAMES -ErrorAction SilentlyContinue
+    if ($code -eq 0 -and ($output -match 'CANVAS SELFTEST OK')) { Write-Host "ok    canvas selftest"; $pass++ }
+    else { Write-Host "FAIL  canvas selftest (exit $code)"; $output | ForEach-Object { Write-Host $_ }; $fail++ }
+  }
+}
+
 # Spaceforge asset regression. The build script must stage PNGs under
 # examples/bin/assets/spaceforge, and the loader must find them when the
 # executable is started from examples/bin or from the repository root.
