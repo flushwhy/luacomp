@@ -2,6 +2,7 @@
 set -euo pipefail
 
 version="${1:?Usage: package-linux.sh VERSION}"
+rpm_version="${version//-/~}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dist="$root/dist"
 packages="$dist/packages"
@@ -37,7 +38,7 @@ CONTROL
   install -m 0755 "$binary" "$stage/rpm/SOURCES/luacomp"
   cat > "$stage/rpm/SPECS/luacomp.spec" <<SPEC
 Name: luacomp
-Version: $version
+Version: $rpm_version
 Release: 1
 Summary: Native Lua research compiler
 License: GPL-3.0-only

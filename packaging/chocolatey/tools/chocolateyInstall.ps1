@@ -1,8 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $toolsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $url = 'https://github.com/flushwhy/luacomp/releases/download/__TAG__/luacomp-windows.zip'
-Get-ChocolateyWebFile -PackageName 'luacomp' -FileFullPath (Join-Path $toolsDir 'luacomp.zip') -Url $url -Checksum '__SHA256__' -ChecksumType 'sha256'
-Get-ChocolateyUnzip -FileFullPath (Join-Path $toolsDir 'luacomp.zip') -Destination $toolsDir
+$zipPath = Join-Path $toolsDir 'luacomp.zip'
+Get-ChocolateyWebFile -PackageName 'luacomp' -FileFullPath $zipPath -Url $url -Checksum '__SHA256__' -ChecksumType 'sha256'
+Get-ChocolateyUnzip -FileFullPath $zipPath -Destination $toolsDir
+Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
 $binary = Join-Path $toolsDir 'luacomp.exe'
 if (!(Test-Path $binary)) { throw 'luacomp.exe was not found in the release archive.' }
 Install-BinFile -Name 'luacomp' -Path $binary

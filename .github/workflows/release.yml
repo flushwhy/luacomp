@@ -195,13 +195,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          test -n "$(find dist -maxdepth 1 -type f -print -quit)"
-          find dist -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > dist/SHA256SUMS
-          (cd dist && sha256sum -c SHA256SUMS)
-          cat dist/SHA256SUMS
+          cd dist
+          test -n "$(find . -maxdepth 1 -type f -print -quit)"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.validate-release.outputs.tag }}
         run: |
           set -euo pipefail
@@ -281,10 +283,13 @@ jobs:
       - name: Checkout repository
         if: env.HAS_HOMEBREW_TAP_TOKEN == 'true'
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-release.outputs.commit }}
       - name: Update Homebrew tap
         if: env.HAS_HOMEBREW_TAP_TOKEN == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ needs.validate-release.outputs.tag }}
           VERSION: ${{ needs.validate-release.outputs.version }}
