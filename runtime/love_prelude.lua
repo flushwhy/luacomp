@@ -86,6 +86,8 @@ function Source:getVolume() return self._vol end
 function Source:setPitch(p) au._setpitch(self._h, p); self._pitch = p end
 function Source:getPitch() return self._pitch end
 function Source:setLooping(b) au._setloop(self._h, b); self._loop = b end
+function Source:setPosition(x, y, z) au._setpos(self._h, x, y or 0, z or 0) end
+function Source:setRolloff(r) au._setrolloff(self._h, r) end
 function Source:isLooping() return self._loop end
 function Source:isPlaying() return au._state(self._h) == 1 end
 function Source:isPaused() return au._state(self._h) == 2 end
@@ -96,7 +98,7 @@ function Source:clone()
   c:setVolume(self._vol); c:setPitch(self._pitch); c:setLooping(self._loop)
   return c
 end
-for _, name in ipairs({ "setPosition", "setRelative", "setAttenuationDistances", "setVelocity", "setDirection" }) do
+for _, name in ipairs({ "setRelative", "setAttenuationDistances", "setVelocity", "setDirection" }) do
   Source[name] = function() end
 end
 
@@ -114,7 +116,7 @@ function love.sound.newSoundData(a, rate)
     return setmetatable({ _h = au._sdnew(a, rate), _frames = a, _rate = rate }, SoundData)
   end
   local h = au._load(a)
-  if not h then error("Could not open sound file " .. tostring(a) .. " (supported: .wav, .ogg)", 2) end
+  if not h then error("Could not open sound file " .. tostring(a) .. " (supported: .wav, .ogg, .mp3)", 2) end
   local frames, r = au._sdinfo(h)
   return setmetatable({ _h = h, _frames = frames, _rate = r }, SoundData)
 end

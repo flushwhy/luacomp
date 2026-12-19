@@ -96,6 +96,42 @@ if (Test-Path (Join-Path $canvasDir "main.lua")) {
   }
 }
 
+# MP3 decode and spatial-audio self-checks, run headless with raw dump checks.
+$mp3Dir = Join-Path $root "tests\mp3"
+if (Test-Path (Join-Path $mp3Dir "beep.mp3")) {
+  $exe = Join-Path $tmp "mp3test.exe"
+  & $luacomp build (Join-Path $mp3Dir "main.lua") -o $exe
+  if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  mp3 (compile)"; $fail++ }
+  else {
+    $dump = Join-Path $tmp "mp3.raw"
+    Remove-Item $dump -ErrorAction SilentlyContinue
+    $env:MP3_SELFTEST = "1"; $env:LOVE_FRAMES = "60"; $env:LOVE_AUDIO_DUMP = $dump
+    Push-Location $mp3Dir
+    try { $output = @(& $exe 2>&1); $code = $LASTEXITCODE } finally { Pop-Location }
+    Remove-Item Env:MP3_SELFTEST, Env:LOVE_FRAMES, Env:LOVE_AUDIO_DUMP -ErrorAction SilentlyContinue
+    $dumpOk = (Test-Path $dump) -and ((Get-Item $dump).Length -gt 10000)
+    if ($code -eq 0 -and ($output -match 'MP3 SELFTEST OK') -and $dumpOk) { Write-Host "ok    mp3 selftest"; $pass++ }
+    else { Write-Host "FAIL  mp3 selftest (exit $code, dump $dumpOk)"; $output | ForEach-Object { Write-Host $_ }; $fail++ }
+  }
+}
+
+$spDir = Join-Path $root "tests\spatial"
+if (Test-Path (Join-Path $spDir "main.lua")) {
+  $exe = Join-Path $tmp "spatialtest.exe"
+  & $luacomp build (Join-Path $spDir "main.lua") -o $exe
+  if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  spatial (compile)"; $fail++ }
+  else {
+    $dump = Join-Path $tmp "spatial.raw"
+    Remove-Item $dump -ErrorAction SilentlyContinue
+    $env:SPATIAL_SELFTEST = "1"; $env:LOVE_FRAMES = "90"; $env:LOVE_AUDIO_DUMP = $dump
+    $output = @(& $exe 2>&1); $code = $LASTEXITCODE
+    Remove-Item Env:SPATIAL_SELFTEST, Env:LOVE_FRAMES, Env:LOVE_AUDIO_DUMP -ErrorAction SilentlyContinue
+    $analysis = if (Test-Path $dump) { python (Join-Path $spDir "check_dump.py") $dump 2>&1 } else { "no dump" }
+    if ($code -eq 0 -and ($output -match 'SPATIAL SELFTEST OK') -and ($analysis -match 'checks ok')) { Write-Host "ok    spatial selftest"; $pass++ }
+    else { Write-Host "FAIL  spatial selftest (exit $code)"; $output | ForEach-Object { Write-Host $_ }; $analysis | ForEach-Object { Write-Host $_ }; $fail++ }
+  }
+}
+
 # Spaceforge asset regression. The build script must stage PNGs under
 # examples/bin/assets/spaceforge, and the loader must find them when the
 # executable is started from examples/bin or from the repository root.

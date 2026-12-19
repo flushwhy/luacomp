@@ -5,12 +5,16 @@
 #include "love_audio.h"
 #define STB_VORBIS_NO_PUSHDATA_API
 #include "stb_vorbis_impl.h"
+#define DR_MP3_IMPLEMENTATION
+#include "dr_mp3.h"
 
 typedef struct Source {
   Sound *snd;
   float vol, pitch;
   int loop, state;
   double pos;
+  float x, y, z, rolloff;
+  int positional;
 } Source;
 
 enum { S_STOPPED, S_PLAYING, S_PAUSED };
@@ -19,6 +23,7 @@ static Source *active[256];
 static int nactive;
 static float master = 1.0f;
 static int audio_ok;
+static float listener_x, listener_y, listener_z;
 
 /* ---------- decoding ---------- */
 
@@ -89,6 +94,16 @@ static Sound *decode_ogg(const char *path) {
   return sound_from_pcm(pcm, frames, rate);
 }
 
+static Sound *decode_mp3(const unsigned char *data, size_t len) {
+  drmp3_config cfg;
+  drmp3_uint64 frames;
+  float *pcm = drmp3_open_memory_and_read_pcm_frames_f32(data, len, &cfg, &frames, NULL);
+  if (!pcm) return NULL;
+  int16_t *out = to_stereo16(pcm, (int)frames, (int)cfg.channels);
+  drmp3_free(pcm, NULL);
+  return sound_from_pcm(out, (int)frames, (int)cfg.sampleRate);
+}
+
 static Sound *load_file(const char *path) {
   FILE *fp = fopen(path, "rb");
   if (!fp) return NULL;
@@ -101,6 +116,7 @@ static Sound *load_file(const char *path) {
   Sound *s = NULL;
   if (got > 12 && memcmp(buf, "RIFF", 4) == 0) s = decode_wav(buf, got);
   else if (got > 4 && memcmp(buf, "OggS", 4) == 0) s = decode_ogg(path);
+  else if (got > 3 && (memcmp(buf, "ID3", 3) == 0 || (buf[0] == 0xFF && (buf[1] & 0xE0) == 0xE0))) s = decode_mp3(buf, got);
   free(buf);
   return s;
 }
@@ -116,13 +132,26 @@ void audio_mix(int16_t *out, int frames) {
     Sound *snd = s->snd;
     double step = s->pitch * snd->rate / (double)AUDIO_RATE;
     float vol = s->vol * master * (1.0f / 32768.0f);
+    /* Spatial sources get distance attenuation and stereo panning from the
+       listener's frame; non-positional sources keep the plain 2D mix. */
+    float vl = vol, vr = vol;
+    if (s->positional) {
+      double dx = s->x - listener_x, dy = s->y - listener_y, dz = s->z - listener_z;
+      double d = sqrt(dx * dx + dy * dy + dz * dz);
+      float atten = 1.0f / (1.0f + s->rolloff * (float)d);
+      double pan = d > 1e-9 ? dx / (d > 1.0 ? d : 1.0) : dx;
+      if (pan < -1) pan = -1;
+      if (pan > 1) pan = 1;
+      vl = vol * atten * (pan > 0 ? 1.0f - (float)pan : 1.0f);
+      vr = vol * atten * (pan < 0 ? 1.0f + (float)pan : 1.0f);
+    }
     for (int i = 0; i < frames && s->state == S_PLAYING; i++) {
       int i0 = (int)s->pos, i1 = i0 + 1;
       if (i1 >= snd->frames) i1 = s->loop ? 0 : i0;
       float f = (float)(s->pos - i0);
       const int16_t *a = &snd->pcm[2 * i0], *b = &snd->pcm[2 * i1];
-      acc[2 * i] += (a[0] + (b[0] - a[0]) * f) * vol;
-      acc[2 * i + 1] += (a[1] + (b[1] - a[1]) * f) * vol;
+      acc[2 * i] += (a[0] + (b[0] - a[0]) * f) * vl;
+      acc[2 * i + 1] += (a[1] + (b[1] - a[1]) * f) * vr;
       s->pos += step;
       if (s->pos >= snd->frames) {
         if (s->loop) s->pos -= snd->frames;
@@ -179,8 +208,26 @@ NATIVE(au_sdinfo) {
 NATIVE(au_srcnew) {
   Source *s = calloc(1, sizeof *s);
   s->snd = (Sound *)(intptr_t)lr_checkint(a, n, 0, "newSource");
-  s->vol = 1; s->pitch = 1;
+  s->vol = 1; s->pitch = 1; s->rolloff = 1;
   return ret1(int_v((int64_t)(intptr_t)s));
+}
+
+NATIVE(au_setpos) {
+  Source *s = src_arg(a, n);
+  s->x = (float)lr_checknum(a, n, 1, "setPosition");
+  s->y = (float)lr_checknum(a, n, 2, "setPosition");
+  s->z = (float)lr_checknum(a, n, 3, "setPosition");
+  s->positional = 1;
+  return 0;
+}
+
+NATIVE(au_setrolloff) { Source *s = src_arg(a, n); s->rolloff = (float)lr_checknum(a, n, 1, "setRolloff"); return 0; }
+
+NATIVE(au_listener) {
+  listener_x = (float)lr_checknum(a, n, 0, "setListenerPosition");
+  listener_y = (float)lr_checknum(a, n, 1, "setListenerPosition");
+  listener_z = (float)lr_checknum(a, n, 2, "setListenerPosition");
+  return 0;
 }
 
 NATIVE(au_play) {
@@ -223,6 +270,9 @@ void open_love_audio(Table *love) {
   lib_register(t, "_setloop", au_setloop); lib_register(t, "_state", au_state);
   lib_register(t, "_tell", au_tell); lib_register(t, "_seek", au_seek);
   lib_register(t, "_stopall", au_stopall);
+  lib_register(t, "_setpos", au_setpos);
+  lib_register(t, "_setrolloff", au_setrolloff);
+  lib_register(t, "setListenerPosition", au_listener);
   lib_register(t, "setVolume", au_master); lib_register(t, "getVolume", au_getmaster);
 }
 
