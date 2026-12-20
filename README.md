@@ -110,9 +110,13 @@ falls back to zig when clang is missing — first a bundled `toolchain/zig` dire
 next to the `luacomp` binary, then `zig` on PATH. Targets map to zig triples:
 `*-windows-*` -> `*-windows-gnu`, `*-linux-gnu` -> `*-linux-gnu`, `*-linux-musl` ->
 `*-linux-musl`. Cross objects are cached separately from native ones. `luacomp
-doctor` reports whether zig is detected. Notes: musl targets are rejected (zig's
-bundled musl lacks ucontext, which coroutines need — use `-gnu`); `--gui`/`--love`
-cross builds are supported for Windows targets.
+doctor` reports the active backend, compiler/linker paths and versions, bundled
+and PATH Zig availability, and runtime-cache status. Release downloads include
+slim archives plus `luacomp-full-*` archives with the pinned Zig 0.13.0 toolchain
+under `toolchain/zig/`, so `auto` can fall back to Zig without a separate install.
+Notes: musl targets are rejected (zig's bundled musl lacks ucontext, which
+coroutines need — use `-gnu`); `--gui`/`--love` cross builds are supported for
+Windows targets.
 
 ## Two dialects
 
@@ -243,3 +247,5 @@ The offline memory-risk advisor is separate from the compiler and defaults to of
 ## License
 
 BSD 3-Clause. See `LICENSE`.
+
+[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]

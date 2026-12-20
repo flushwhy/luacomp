@@ -230,6 +230,18 @@ if [ -z "$SKIP_LOVE" ] && [ -f examples/spaceforge/main.lua ]; then
   fi
 fi
 
+if [ -x tests/doctor.sh ]; then
+  if LUACOMP="$LUACOMP" sh tests/doctor.sh; then
+    echo "ok    doctor"
+    pass=$((pass+1))
+  else
+    echo "FAIL  doctor"
+    fail=$((fail+1))
+  fi
+fi
+
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
+
+[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]

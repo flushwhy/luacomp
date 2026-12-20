@@ -170,6 +170,11 @@ let capture cmd args =
 let first_line text =
   match String.split_on_char '\n' text with line :: _ -> String.trim line | [] -> ""
 
+let lld_version () =
+  List.fold_left
+    (fun found candidate -> if found <> "" then found else capture [ candidate ] [ "--version" ])
+    "" [ "ld.lld"; "lld-link"; "lld" ]
+
 let copy_file source destination =
   let temporary_file = destination ^ ".tmp" in
   mkdir_p (Filename.dirname destination);
@@ -188,11 +193,6 @@ let cache_disabled () =
   match Sys.getenv_opt "LUACOMP_NO_CACHE" with
   | Some setting -> setting <> "" && setting <> "0"
   | None -> false
-
-let lld_version () =
-  List.fold_left
-    (fun found candidate -> if found <> "" then found else capture [ candidate ] [ "--version" ])
-    "" [ "ld.lld"; "lld-link"; "lld" ]
 
 let exe_cache_path root key = root // "exe" // String.sub key 0 2 // key
 
@@ -466,31 +466,92 @@ let native_build cfg ~ir ~out ~keep =
 
 (* ---------- doctor and cache ---------- *)
 
-let doctor cc =
-  let root = cache_root () in
-  let say succeeded label text =
-    Printf.printf " %s %-10s %s\n"
-      (if succeeded then Ui.green (Ui.glyph_ok ()) else Ui.red (Ui.glyph_fail ()))
-      label text
+let executable path =
+  Sys.file_exists path &&
+  (Sys.win32 || try Unix.access path [ Unix.X_OK ]; true with _ -> false)
+
+let find_on_path name =
+  let path = Option.value (Sys.getenv_opt "PATH") ~default:"" in
+  let separator = if Sys.win32 then ';' else ':' in
+  let names = if Sys.win32 && Filename.check_suffix name ".exe" = false then [ name; name ^ ".exe" ] else [ name ] in
+  let rec search = function
+    | [] -> None
+    | directory :: rest ->
+      let rec check = function
+        | [] -> search rest
+        | candidate :: candidates ->
+          let full = if directory = "" then candidate else Filename.concat directory candidate in
+          if executable full then Some full else check candidates
+      in
+      check names
   in
-  let version = first_line (capture cc [ "--version" ]) in
-  say (version <> "") "clang" (if version = "" then "not found on PATH. Install LLVM." else version);
-  let triple = capture cc [ "-dumpmachine" ] in
-  if triple <> "" then say true "target" triple;
-  let lld = lld_version () in
-  say (lld <> "") "lld" (if lld <> "" then "found (needed for ThinLTO)" else "not found: builds fall back to slower code");
-  let zig = first_line (capture [ "zig" ] [ "version" ]) in
-  say (zig <> "") "zig"
-    (if zig = "" then "not found (optional: cross-compile to Windows/Linux, see README)"
-     else Printf.sprintf
-       "%s - cross ready: --cc zig --target x86_64-windows-gnu | x86_64-linux-gnu | aarch64-linux-gnu (musl targets unsupported: no ucontext)"
-       zig);
+  search (String.split_on_char separator path)
+
+let bundled_zig_path () =
+  let executable_name = if Sys.win32 then "zig.exe" else "zig" in
+  Filename.concat (Filename.dirname Sys.executable_name)
+    (Filename.concat "toolchain" (Filename.concat "zig" executable_name))
+
+let doctor ~requested clang_words =
+  let root = cache_root () in
+  let say succeeded label detail =
+    Printf.printf " %s %-14s %s\n"
+      (if succeeded then Ui.green (Ui.glyph_ok ()) else Ui.red (Ui.glyph_fail ()))
+      label detail
+  in
+  let path_of command =
+    if Filename.is_relative command then find_on_path command
+    else if executable command then Some command else None
+  in
+  let clang_command = match clang_words with command :: _ -> command | [] -> "clang" in
+  let clang_path = path_of clang_command in
+  let clang_version = first_line (capture clang_words [ "--version" ]) in
+  let clang_ok = clang_version <> "" in
+  say clang_ok "clang" (Printf.sprintf "%s | %s"
+    (Option.value clang_path ~default:"not found")
+    (if clang_ok then clang_version else "not available"));
+  let lld_candidates = [ "ld.lld"; "lld-link"; "lld" ] in
+  let lld = List.find_map (fun name ->
+    match find_on_path name with
+    | None -> None
+    | Some path -> let version = first_line (capture [ path ] [ "--version" ]) in
+      if version = "" then None else Some (path, version)) lld_candidates in
+  (match lld with
+   | Some (path, version) -> say true "lld" (path ^ " | " ^ version)
+   | None -> say false "lld" "ld.lld/lld-link/lld not found (optional; ThinLTO may be unavailable)");
+  let bundled_path = bundled_zig_path () in
+  let bundled_version = if executable bundled_path then first_line (capture [ bundled_path ] [ "version" ]) else "" in
+  let bundled_ok = bundled_version <> "" in
+  say bundled_ok "bundled zig" (if bundled_ok then bundled_path ^ " | " ^ bundled_version else bundled_path ^ " | not available");
+  let path_zig_path = find_on_path "zig" in
+  let path_zig_version = match path_zig_path with Some path -> first_line (capture [ path ] [ "version" ]) | None -> "" in
+  let path_zig_ok = path_zig_version <> "" in
+  say path_zig_ok "PATH zig" (match path_zig_path with
+    | Some path when path_zig_ok -> path ^ " | " ^ path_zig_version
+    | Some path -> path ^ " | not executable"
+    | None -> "not found");
+  let selected =
+    match Targets.select_cc ~requested ~clang_found:clang_ok ~zig_on_path:path_zig_ok
+      ~bundled_zig:(if bundled_ok then Some bundled_path else None) ~clang_words with
+    | Ok driver -> Some (if driver.Targets.zig then "zig" else "clang")
+    | Error _ ->
+      (match Targets.select_cc ~requested:"auto" ~clang_found:clang_ok ~zig_on_path:path_zig_ok
+        ~bundled_zig:(if bundled_ok then Some bundled_path else None) ~clang_words with
+       | Ok driver -> Some (if driver.Targets.zig then "zig" else "clang")
+       | Error _ -> None)
+  in
+  (match selected with
+   | Some backend -> say true "active backend" backend
+   | None -> say false "active backend" "none (install clang or Zig)");
+  let cache_exists = Sys.file_exists root && Sys.is_directory root in
+  let cache_writable = cache_exists && (try Unix.access root [ Unix.W_OK ]; true with _ -> false) in
+  say cache_writable "runtime cache" (if not cache_exists then root ^ " | missing; created on first build"
+    else root ^ (if cache_writable then " | present, writable" else " | present, not writable"));
   let sanitize = sanitizers () in
-  say (sanitize <> []) "sanitize"
-    (if sanitize = [] then "off (set LUACOMP_SANITIZE=address to enable)"
-     else String.concat "," sanitize);
-  say (training_profile ()) "profile"
-    (if training_profile () then "on (runtime counters are written at exit)"
-     else "off (set LUACOMP_PROFILE=path to enable)");
+  say (sanitize <> []) "sanitize" (if sanitize = [] then "off" else String.concat "," sanitize);
+  say (training_profile ()) "profile" (if training_profile () then "on" else "off");
   say true "advisor" (advisor_mode ());
-  say true "cache" (Printf.sprintf "%s  (%s)" root (Ui.fmt_size (dir_size root)))
+  say true "cache size" (Ui.fmt_size (dir_size root));
+  Option.is_some selected
+
+[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]
