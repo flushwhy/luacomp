@@ -1,0 +1,8 @@
+fin c
+fin b
+fin a
+order done
+inherited skipped
+still runs
+good cycle
+lua: error in __gc metamethod: gc_order.lua:46: boom
