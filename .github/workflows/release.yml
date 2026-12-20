@@ -321,3 +321,16 @@ jobs:
             git commit -m "luacomp ${VERSION}"
             git push
           fi
+
+  append-release-sponsors:
+    name: Append public sponsors to release notes
+    needs: [github-release, validate-release]
+    if: success() && !contains(needs.validate-release.outputs.tag, 'rolling')
+    permissions:
+      contents: write
+    uses: flushwhy/flushwhy/.github/workflows/append-release-sponsors.yml@main
+    with:
+      tag: ${{ needs.validate-release.outputs.tag }}
+      repository: ${{ github.repository }}
+    secrets:
+      SPONSORS_TOKEN: ${{ secrets.SPONSORS_TOKEN }}
