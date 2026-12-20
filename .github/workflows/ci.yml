@@ -69,11 +69,15 @@ jobs:
 
       - name: Compile and run with zig cc
         run: |
-          cp _build/default/compiler/main.exe luacomp
           ./luacomp build tests/programs/arith.lua --cc zig -o zig-arith
           ./zig-arith > /dev/null
           ./luacomp build tests/programs/arith.lua --cc zig --target x86_64-windows-gnu -o zig-arith.exe
-          head -c 2 zig-arith.exe | od -An -tx1 | grep -q "4d 5a"
+          head -c 2 zig-arith.exe | od -An -tx1 | grep "4d 5a" > /dev/null
+
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang lld
 
       - name: Verify clang stays the auto default
         run: |

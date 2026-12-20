@@ -327,7 +327,7 @@ let build args =
   (* Generate IR first, then hand it to the native build and cache. *)
   let ir = compile_to_ir ~love file in
   let cfg =
-    { Build.cc; opt = !opt; target; zig_target = zig; win;
+    { Build.cc; opt = !opt; target; zig = using_zig; zig_target = zig; win;
       mingw = win && (contains target "mingw" || (match zig with Some z -> contains z "windows" | None -> false));
       love;
       lua51 = !Lexer.lua51; gui = !gui; verbose = !verbose;
