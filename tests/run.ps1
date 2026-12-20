@@ -15,7 +15,11 @@ foreach ($f in $files) {
   $actual = (& $exe 2>&1) -join "`n"
   $expected = (Get-Content ($f.FullName -replace '\.lua$', '.expected')) -join "`n"
   if ($actual.TrimEnd() -eq $expected.TrimEnd()) { Write-Host "ok    $name"; $pass++ }
-  else { Write-Host "FAIL  $name"; $fail++ }
+  else {
+    Write-Host "FAIL  $name"
+    Write-Host "--- expected ---`n$expected`n--- actual ---`n$actual"
+    $fail++
+  }
 }
 
 # Native plugin regression. A C plugin registers a module that the Lua
