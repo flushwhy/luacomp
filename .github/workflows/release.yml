@@ -310,7 +310,7 @@ jobs:
             -e "s/__LINUX_ARM64_SHA256__/$linux_arm64/g" \
             -e "s/__MACOS_ARM64_SHA256__/$macos_arm64/g" \
             packaging/homebrew/luacomp.rb.tmpl)"
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/flushwhy/tap.git" "$RUNNER_TEMP/tap"
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/flushwhy/homebrew-tap.git" "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Formula"
           printf '%s\n' "$formula" > "$RUNNER_TEMP/tap/Formula/luacomp.rb"
           cd "$RUNNER_TEMP/tap"

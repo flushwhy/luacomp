@@ -2,7 +2,7 @@ class Luacomp < Formula
   desc "Native Lua research compiler"
   homepage "https://github.com/flushwhy/luacomp"
   version "__VERSION__"
-  license "GPL-3.0-only"
+  license "BSD-3-Clause"
   depends_on "llvm"
 
   on_macos do
@@ -28,6 +28,6 @@ class Luacomp < Formula
   end
 
   test do
-    system "#{bin}/luacomp", "--help"
+    assert_match "luacomp", shell_output("#{bin}/luacomp --help")
   end
 end
