@@ -386,4 +386,3 @@ let () =
   | [ "--help" ] | [ "-h" ] | [ "help" ] -> print_string usage
   | _ -> prerr_string usage; exit 2
 
-[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]

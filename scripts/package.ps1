@@ -100,4 +100,3 @@ New-Package -Name "luacomp-full" -WithCompiler $true -WithExamples $false -WithZ
 New-Package -Name "luacomp-examples" -WithCompiler $true -WithExamples $true -WithZig $false
 New-Package -Name "examples" -WithCompiler $false -WithExamples $true -WithZig $false
 
-[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]

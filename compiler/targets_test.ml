@@ -78,4 +78,3 @@ let () =
   if !failures > 0 then exit 1;
   print_endline "targets ok"
 
-[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]

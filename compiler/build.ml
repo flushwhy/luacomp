@@ -554,4 +554,3 @@ let doctor ~requested clang_words =
   say true "cache size" (Ui.fmt_size (dir_size root));
   Option.is_some selected
 
-[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]

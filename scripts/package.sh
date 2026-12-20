@@ -69,4 +69,3 @@ new_package luacomp-full 1 0 1
 new_package luacomp-examples 1 1 0
 new_package examples 0 1 0
 
-[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]

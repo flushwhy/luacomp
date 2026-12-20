@@ -248,4 +248,3 @@ The offline memory-risk advisor is separate from the compiler and defaults to of
 
 BSD 3-Clause. See `LICENSE`.
 
-[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]

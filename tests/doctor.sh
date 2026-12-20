@@ -51,4 +51,3 @@ grep -q "$tmp/bundled/toolchain/zig/zig" "$tmp/bundled.txt"
 
 echo 'doctor ok'
 
-[executed on device: mac.local (effa804b-2506-43be-be11-e66a5653a621)]
