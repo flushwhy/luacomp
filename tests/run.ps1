@@ -12,7 +12,11 @@ foreach ($f in $files) {
   $exe = Join-Path $tmp "$name.exe"
   & $luacomp build $f.FullName @flags -o $exe
   if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  $name (compile)"; $fail++; continue }
-  $actual = (& $exe 2>&1) -join "`n"
+  # Capture streams separately: merging via 2>&1 can reorder stderr before
+  # stdout (seen on gc_order). Concatenate stdout, then stderr.
+  $outF = "$exe.out"; $errF = "$exe.err"
+  cmd /c "`"$exe`" >`"$outF`" 2>`"$errF`""
+  $actual = (@(Get-Content $outF -ErrorAction SilentlyContinue) + @(Get-Content $errF -ErrorAction SilentlyContinue)) -join "`n"
   $expected = (Get-Content ($f.FullName -replace '\.lua$', '.expected')) -join "`n"
   if ($actual.TrimEnd() -eq $expected.TrimEnd()) { Write-Host "ok    $name"; $pass++ }
   else {
