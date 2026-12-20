@@ -4,6 +4,7 @@ type cfg = {
   cc : string list;
   opt : string;
   target : string;
+  zig : bool;
   zig_target : string option;  (* Some z: compile and link with "zig cc -target z" *)
   win : bool;
   mingw : bool;
@@ -423,7 +424,7 @@ let native_build cfg ~ir ~out ~keep =
       (* zig bundles its own lld; -flto=thin passthrough is untested and the
          failed first attempt costs a full link, so go straight to the
          standard linker for cross builds. *)
-      if cfg.opt = "-O0" || cfg.zig_target <> None then attempt false
+      if cfg.opt = "-O0" || cfg.zig then attempt false
       else
         match attempt true with
         | Ok () -> Ok ()

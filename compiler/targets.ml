@@ -46,3 +46,36 @@ let zig_target triple =
 let cc_cache_tag cc zig_target =
   String.concat " " cc
   ^ (match zig_target with Some z -> " zig:" ^ z | None -> "")
+
+type cc = { words : string list; zig : bool; note : string option }
+
+(* CLI --cc overrides LUACOMP_CC; "auto" is the default. *)
+let resolve_requested ~cli ~env =
+  let normalize = function
+    | Some value when String.trim value <> "" -> String.lowercase_ascii (String.trim value)
+    | _ -> "auto"
+  in
+  match cli with Some choice -> normalize (Some choice) | None -> normalize env
+
+(* auto keeps clang and only falls back to zig - the bundled toolchain/zig
+   directory next to the luacomp binary first, then zig on PATH - when clang
+   is missing. "clang" and "zig" are explicit requests and error when the
+   driver is unusable. *)
+let select_cc ~requested ~clang_found ~zig_on_path ~bundled_zig ~clang_words =
+  match requested with
+  | "clang" ->
+    if clang_found then Ok { words = clang_words; zig = false; note = None }
+    else Error "--cc clang was requested but clang is not working. Install LLVM (see README)."
+  | "zig" ->
+    if zig_on_path then Ok { words = [ "zig"; "cc" ]; zig = true; note = None }
+    else Error "--cc zig was requested but zig is not on PATH (or set --cc auto). See README."
+  | "auto" ->
+    if clang_found then Ok { words = clang_words; zig = false; note = None }
+    else
+      (match bundled_zig with
+       | Some path ->
+         Ok { words = [ path; "cc" ]; zig = true; note = Some "clang not found; using the bundled zig toolchain" }
+       | None when zig_on_path ->
+         Ok { words = [ "zig"; "cc" ]; zig = true; note = Some "clang not found; using zig from PATH" }
+       | None -> Error "no working C compiler. Install LLVM (clang) or zig, or set --cc explicitly.")
+  | other -> Error ("unknown --cc value: " ^ other ^ " (expected auto, clang, or zig)")

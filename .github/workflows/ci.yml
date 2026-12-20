@@ -44,6 +44,47 @@ jobs:
         run: opam exec -- sh tests/leak.sh --valgrind
 
 
+  zig-smoke:
+    name: zig cc smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install zig
+        uses: mlugg/setup-zig@v1
+        with:
+          version: 0.13.0
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.3"
+
+      - name: Install dune
+        run: opam install dune --yes
+
+      - name: Build compiler
+        run: opam exec -- make
+
+      - name: Compile and run with zig cc
+        run: |
+          ./luacomp build tests/programs/arith.lua --cc zig -o zig-arith
+          ./zig-arith > /dev/null
+          ./luacomp build tests/programs/arith.lua --cc zig --target x86_64-windows-gnu -o zig-arith.exe
+          head -c 2 zig-arith.exe | od -An -tx1 | grep "4d 5a" > /dev/null
+
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang lld
+
+      - name: Verify clang stays the auto default
+        run: |
+          ./luacomp build tests/programs/hello.lua -o hello-clang
+          ./hello-clang > /dev/null
+
+
   windows:
     name: Windows build and tests
     runs-on: windows-latest
