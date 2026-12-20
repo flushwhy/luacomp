@@ -1,0 +1,160 @@
+name: Rolling Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rolling-release-main
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native ${{ matrix.platform }} ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - platform: macos
+            arch: arm64
+            runner: macos-latest
+          - platform: windows
+            arch: amd64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Install Linux toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld zip
+      - name: Install macOS LLVM
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+      - name: Install Windows LLVM
+        if: runner.os == 'Windows'
+        run: choco install llvm -y
+      - uses: ocaml/setup-ocaml@v3
+        if: runner.os != 'Windows'
+        with:
+          ocaml-compiler: "5.3"
+      - uses: ocaml/setup-ocaml@v3
+        if: runner.os == 'Windows'
+        with:
+          ocaml-compiler: "5.3"
+          windows-compiler: msvc
+      - name: Install dune
+        run: opam install dune --yes
+      - name: Build and test native compiler
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          clang --version
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            ld.lld --version
+          fi
+          opam exec -- make
+          opam exec -- sh tests/run.sh
+          opam exec -- sh examples/build.sh
+      - name: Build and test native compiler (MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang --version
+          lld-link --version
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\build.ps1
+      - name: Package Linux or macOS archives
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0755 luacomp "dist/luacomp-${{ matrix.platform }}-${{ matrix.arch }}"
+          if [[ "${{ matrix.platform }}" == linux && "${{ matrix.arch }}" == amd64 ]]; then
+            sh scripts/package.sh dist linux
+          elif [[ "${{ matrix.platform }}" == linux ]]; then
+            sh scripts/package.sh dist linux-arm64
+          else
+            sh scripts/package.sh dist macos
+            sh scripts/package.sh dist macos-arm64
+          fi
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -OutDir dist -Platform windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish rolling prerelease
+    needs: native
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: dist
+      - name: Generate and verify checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          test -n "$(find . -maxdepth 1 -type f -print -quit)"
+          tmp="$(mktemp)"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum > "$tmp"
+          mv "$tmp" SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+      - name: Move rolling tag and update prerelease
+        run: |
+          set -euo pipefail
+          git tag -f rolling "$GITHUB_SHA"
+          git push --force origin refs/tags/rolling
+          notes="Latest build from main (${GITHUB_SHA})."
+          if gh release view rolling >/dev/null 2>&1; then
+            gh release edit rolling --prerelease --title "Rolling build" --notes "$notes"
+          else
+            gh release create rolling --prerelease --title "Rolling build" --notes "$notes"
+          fi
+      - name: Remove stale assets and upload current build
+        run: |
+          set -euo pipefail
+          gh release view rolling --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+            [ -n "$asset" ] || continue
+            if [ ! -f "dist/$asset" ]; then
+              gh release delete-asset rolling "$asset" --yes
+            fi
+          done
+          gh release upload rolling dist/* --clobber

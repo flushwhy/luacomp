@@ -18,6 +18,9 @@
     <description>LuaComp is a native Lua research compiler. Windows builds require llvm-mingw at runtime for the clang and linker toolchain.</description>
     <summary>Native Lua compiler</summary>
     <tags>lua compiler llvm developer-tools</tags>
+    <dependencies>
+      <dependency id="llvm" />
+    </dependencies>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />
