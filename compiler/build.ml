@@ -18,6 +18,8 @@ type cfg = {
   plugins : string list;
 }
 
+let core_files = Core_runtime_src.files
+let love_files = Love_runtime_src.files
 let core = [ "gc.c"; "table.c"; "value.c"; "coroutine.c"; "lib_base.c" ]
 
 (* lr_throw is the longjmp target boundary. Keep its object out of ThinLTO:
@@ -233,13 +235,11 @@ let exe_cache_key cfg ~ir ~version ~runtime_digest =
 
 (* ---------- runtime objects ---------- *)
 
-let is_love_src name = String.length name >= 4 && String.sub name 0 4 = "love"
+let runtime_files cfg = core_files @ (if cfg.love then love_files else [])
 
 let sources cfg =
-  List.filter_map
-    (fun (name, _) ->
-       if Filename.check_suffix name ".c" && (cfg.love || not (is_love_src name)) then Some name else None)
-    Runtime_src.files
+  runtime_files cfg
+  |> List.filter_map (fun (name, _) -> if Filename.check_suffix name ".c" then Some name else None)
 
 (* clang wants "--target=<triple>"; zig cc wants its own "-target <zig-triple>". *)
 let target_flags cfg =
@@ -255,34 +255,44 @@ let flags_for cfg ~lto name =
   @ sanitize_flags cfg.sanitize
   @ if lto && List.mem name core && not (List.mem name no_lto) then [ "-flto=thin" ] else []
 
-let runtime_digest () =
-  Digest.to_hex (Digest.string (String.concat "\000" (List.map snd Runtime_src.files)))
+let digest_files files =
+  Digest.to_hex (Digest.string (String.concat "\000" (List.map (fun (name, text) -> name ^ "\000" ^ text) files)))
 
-let ensure_sources root digest =
+let core_digest () = digest_files core_files
+let love_digest () = digest_files love_files
+
+let runtime_digest cfg =
+  Digest.to_hex (Digest.string (core_digest () ^ (if cfg.love then love_digest () else "core-only")))
+
+let source_digest name =
+  if List.exists (fun (file, _) -> file = name) core_files then core_digest ()
+  else Digest.to_hex (Digest.string (core_digest () ^ love_digest ()))
+
+let ensure_sources root digest files =
   let dir = root // "src" // String.sub digest 0 12 in
   if not (Sys.file_exists (dir // ".done")) then begin
     mkdir_p dir;
     List.iter
       (fun (name, text) ->
          Out_channel.with_open_bin (dir // name) (fun output_channel -> output_string output_channel text))
-      Runtime_src.files;
+      files;
     Out_channel.with_open_bin (dir // ".done") (fun output_channel -> output_string output_channel "ok")
   end;
   dir
 
-let object_path root ~version ~digest cfg ~lto name =
+let object_path root ~version cfg ~lto name =
   let key =
     String.concat "|"
-      (digest :: version :: name :: Targets.cc_cache_tag cfg.cc cfg.zig_target
+      (source_digest name :: version :: name :: Targets.cc_cache_tag cfg.cc cfg.zig_target
        :: flags_for cfg ~lto name)
   in
   root // "obj" // (Filename.remove_extension name ^ "-" ^ String.sub (Digest.to_hex (Digest.string key)) 0 12 ^ ".o")
 
-let compile_all cfg root ~version ~digest ~src_dir ~lto =
+let compile_all cfg root ~version ~src_dir ~lto =
   let source_names = sources cfg in
   let total = List.length source_names in
   let objects =
-    List.map (fun name -> (name, object_path root ~version ~digest cfg ~lto name)) source_names
+    List.map (fun name -> (name, object_path root ~version cfg ~lto name)) source_names
   in
   let missing =
     List.filter (fun (_, object_file) -> not (Sys.file_exists object_file)) objects
@@ -387,7 +397,8 @@ let native_build cfg ~ir ~out ~keep =
   mkdir_p (root // "obj");
   mkdir_p (root // "thin");
   let version = first_line (capture cfg.cc [ "--version" ]) in
-  let digest = runtime_digest () in
+  let digest = runtime_digest cfg in
+  let selected_files = runtime_files cfg in
   let key = exe_cache_key cfg ~ir ~version ~runtime_digest:digest in
   let cached_exe = exe_cache_path root key in
   let write_keep () =
@@ -401,11 +412,11 @@ let native_build cfg ~ir ~out ~keep =
     mkdir_p work;
     let ir_file = work // "prog.ll" and log_file = work // "link.log" in
     Out_channel.with_open_bin ir_file (fun output_channel -> output_string output_channel ir);
-    let src_dir = ensure_sources root digest in
+    let src_dir = ensure_sources root digest selected_files in
     let attempt use_lto =
       Ui.begin_ "runtime" "preparing";
       let objects, obj_cached, built, failure =
-        compile_all cfg root ~version ~digest ~src_dir ~lto:use_lto
+        compile_all cfg root ~version ~src_dir ~lto:use_lto
       in
       match failure with
       | Some (name, text) -> Error (Printf.sprintf "runtime/%s\n%s" name (first_lines 25 text))

@@ -7,7 +7,7 @@ let total_lines = ref 0
 let usage =
   "luacomp - Lua to native compiler (OCaml + LLVM)\n\n\
    usage:\n\
-  \  luacomp build <main.lua> [-o out] [-O0|-O1|-O2|-O3] [--lua 5.1|5.4] [--love|--no-love]\n\
+  \  luacomp build <main.lua> [-o out] [-O0|-O1|-O2|-O3] [--lua 5.1|5.4] [--love|--no-love] [--runtime auto|core|love]\n\
   \                           [--gui] [--target triple] [--cc auto|clang|zig]\n\
   \                           [--keep-ir] [--no-infer]\n\
   \                           [--plugin file]... [--plain] [--verbose]\n\
@@ -52,11 +52,67 @@ let die msg = Ui.abort (); prerr_endline ("luacomp: " ^ msg); exit 1
 
 (* ---------- loading and compiling Lua ---------- *)
 
+let starts_with prefix value =
+  String.length value >= String.length prefix
+  && String.sub value 0 (String.length prefix) = prefix
+
 let module_candidates dir name =
   let rel = String.concat Filename.dir_sep (String.split_on_char '.' name) in
   [ Filename.concat dir (rel ^ ".lua"); Filename.concat (Filename.concat dir rel) "init.lua" ]
 
-let load_program ~love path =
+(* A lexical hint lets auto mode select Lua 5.1 before parsing LÖVE modules.
+   The final pack decision is still made from resolved AST globals below. *)
+let love_syntax_hint path =
+  let seen = Hashtbl.create 8 in
+  let rec visit file =
+    let canonical = try Unix.realpath file with _ -> file in
+    if Hashtbl.mem seen canonical then false
+    else begin
+      Hashtbl.add seen canonical ();
+      let source = try read_file file with _ -> "" in
+      let tokens =
+        try Lexer.tokenize source |> Array.to_list |> List.map (fun token -> token.Lexer.tok)
+        with Lexer.Error _ -> []
+      in
+      let rec has_love_reference = function
+        | Lexer.Kw "local" :: Lexer.Kw "function" :: Lexer.Name _ :: rest ->
+          has_love_reference rest
+        | Lexer.Kw "local" :: rest ->
+          let rec skip_declaration = function
+            | Lexer.Sym "=" :: rest -> has_love_reference rest
+            | [] -> false
+            | _ :: rest -> skip_declaration rest
+          in
+          skip_declaration rest
+        | Lexer.Sym ("." | ":") :: Lexer.Name "love" :: rest -> has_love_reference rest
+        | Lexer.Name "love" :: rest -> true
+        | _ :: rest -> has_love_reference rest
+        | [] -> false
+      in
+      let uses_love = has_love_reference tokens in
+      let requires =
+        let rec collect = function
+          | Lexer.Name "require" :: Lexer.Sym "(" :: Lexer.Str name :: rest -> name :: collect rest
+          | Lexer.Name "require" :: Lexer.Str name :: rest -> name :: collect rest
+          | _ :: rest -> collect rest
+          | [] -> []
+        in
+        collect tokens
+      in
+      let dir = Filename.dirname path in
+      uses_love
+      || List.exists
+           (fun name ->
+              name = "love" || starts_with "love." name
+              || match List.find_opt Sys.file_exists (module_candidates dir name) with
+                 | Some module_file -> visit module_file
+                 | None -> false)
+           requires
+    end
+  in
+  visit path
+
+let load_program ?(detect_love = true) ~love path =
   let ids = ref 0 and fids = ref 0 in
   let names = ref [] and source_texts = ref [] in
   let parse_src ?display fid file src =
@@ -115,7 +171,7 @@ let load_program ~love path =
   visit main;
   if love then begin
     incr fids;
-    mods := ("__love_prelude", parse_src !fids "love_prelude.lua" Runtime_src.prelude) :: !mods;
+    mods := ("__love_prelude", parse_src !fids "love_prelude.lua" Love_runtime_src.prelude) :: !mods;
     let conf = Filename.concat dir "conf.lua" in
     if Sys.file_exists conf && not (Hashtbl.mem seen "conf") then begin
       incr fids;
@@ -123,13 +179,29 @@ let load_program ~love path =
     end
   end;
   let sources = List.rev !source_texts in
+  let chunks = main :: List.map snd !mods in
+  let starts_with prefix value =
+    String.length value >= String.length prefix
+    && String.sub value 0 (String.length prefix) = prefix
+  in
+  let uses_love =
+    if not detect_love then false
+    else begin
+      (try ignore (Resolve.run chunks) with Resolve.Error _ -> ());
+      List.exists
+        (fun chunk ->
+           List.mem "love" (Walk.globals chunk)
+           || List.exists (fun name -> name = "love" || starts_with "love." name) (Walk.requires chunk))
+        chunks
+    end
+  in
   let source_digest =
     Digest.to_hex
       (Digest.string
          (String.concat "\000"
             (version :: string_of_bool !Lexer.lua51 :: string_of_bool love :: sources)))
   in
-  (main, List.rev !mods, Array.of_list !names, source_digest)
+  (main, List.rev !mods, Array.of_list !names, source_digest, uses_love)
 
 let analysis_summary (info : Infer.info) =
   let typed =
@@ -145,7 +217,8 @@ let analysis_summary (info : Infer.info) =
 
 let compile_to_ir ~love path =
   Ui.begin_ "parse" path;
-  let main, mods, files, source_digest = load_program ~love path in
+  total_lines := 0;
+  let main, mods, files, source_digest, _uses_love = load_program ~love path in
   Ui.finish ~detail:(Printf.sprintf "%d files, %d lines" (Array.length files) !total_lines) ();
   let advisor = Build.advisor_mode () in
   let requested_profile = Build.profile_requested () in
@@ -273,7 +346,8 @@ let resolve_target cc requested =
 
 let build args =
   let file = ref None and out = ref None and opt = ref "-O2" and keep = ref false
-  and target = ref None and love_flag = ref None and lua_set = ref false and gui = ref false
+  and target = ref None and love_flag = ref None and runtime_flag = ref None
+  and lua_set = ref false and gui = ref false
   and plain = ref false and verbose = ref false and plugins = ref [] and cc_choice = ref None in
   let rec parse = function
     | "-o" :: output_path :: rest -> out := Some output_path; parse rest
@@ -282,6 +356,8 @@ let build args =
     | "--lua" :: dialect :: rest -> Lexer.lua51 := (dialect = "5.1"); lua_set := true; parse rest
     | "--love" :: rest -> love_flag := Some true; parse rest
     | "--no-love" :: rest -> love_flag := Some false; parse rest
+    | "--runtime" :: pack :: rest when List.mem pack [ "auto"; "core"; "love" ] -> runtime_flag := Some pack; parse rest
+    | "--runtime" :: _ -> prerr_endline "luacomp: --runtime expects auto, core, or love"; exit 2
     | "--gui" :: rest -> gui := true; parse rest
     | "--no-infer" :: rest -> no_infer := true; parse rest
     | "--plugin" :: plugin_path :: rest -> plugins := !plugins @ [ plugin_path ]; parse rest
@@ -300,9 +376,31 @@ let build args =
   in
   Ui.init ~plain:!plain;
   let started_at = Ui.now () in
-  let main_src = try read_file file with Sys_error e -> die e in
-  let love = match !love_flag with Some b -> b | None -> contains main_src "love." in
-  if love && not !lua_set then Lexer.lua51 := true;
+  let explicit_runtime = match !runtime_flag with Some ("core" | "love") -> true | _ -> false in
+  (match !runtime_flag, !love_flag with
+   | Some "core", Some true | Some "love", Some false ->
+     prerr_endline "luacomp: conflicting --runtime and --love/--no-love flags";
+     exit 2
+   | _ -> ());
+  let dialect_before_detection = !Lexer.lua51 in
+  let needs_detection = not explicit_runtime && !love_flag = None in
+  let syntax_hint = if needs_detection then love_syntax_hint file else false in
+  if syntax_hint && not !lua_set then Lexer.lua51 := true;
+  let detected_love =
+    if not needs_detection then false
+    else let _, _, _, _, detected = load_program ~detect_love:true ~love:false file in detected
+  in
+  let love =
+    match !runtime_flag, !love_flag with
+    | Some "core", _ -> false
+    | Some "love", _ -> true
+    | Some "auto", Some enabled -> enabled
+    | Some "auto", None -> detected_love
+    | None, Some enabled -> enabled
+    | None, None -> detected_love
+  in
+  prerr_endline ("[luacomp] runtime: " ^ if love then "core + love" else "core");
+  if not !lua_set then Lexer.lua51 := (love || dialect_before_detection);
   let cc = cc_words () in
   (* Pick the compiler driver. auto keeps clang and only falls back to zig -
      the bundled toolchain/zig next to the luacomp binary first, then zig on
