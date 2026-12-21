@@ -11,3 +11,5 @@ examples/bin/
 .superdesign/
 notes/
 .venv/
+tools/memory-advisor/layout_packing/out/
+tools/memory-advisor/layout_packing/out_*/
