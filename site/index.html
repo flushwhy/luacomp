@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+  <link rel="canonical" href="https://flushwhy.github.io/luacomp/">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -24,6 +25,10 @@
         <a href="love.html">LÖVE</a>
         <a href="plugins.html">Plugins</a>
         <a href="limits.html">Limits</a>
+        <a href="index.html#examples">Examples</a>
+        <a href="index.html#advisors">Advisors</a>
+        <a href="#examples">Examples</a>
+        <a href="#advisors">Advisors</a>
       </nav>
       <a class="nav-cta" href="https://github.com/flushwhy/luacomp#readme">Project notes</a>
     </div>
@@ -35,7 +40,7 @@
         <div class="hero-copy">
           <span class="eyebrow">Lua to native, in one command</span>
           <h1>Turn Lua into a <span>native program.</span></h1>
-          <p class="lead">luacomp reads Lua 5.4 or Lua 5.1, writes LLVM IR, and links a small C runtime into one executable. It is a a FlushLabs research project and an early beta.</p>
+          <p class="lead">luacomp reads Lua 5.4 or Lua 5.1, writes LLVM IR, and links a small C runtime into one executable. It is a FlushLabs research project and an early beta.</p>
           <div class="hero-actions">
             <a class="button primary" href="install.html">Get started</a>
             <a class="button" href="commands.html">See the commands</a>
@@ -192,6 +197,76 @@ make test</pre>
       </div>
     </section>
 
+    <section class="section" id="examples">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="kicker">Examples · LÖVE</div>
+          <h2>Try Powderline.</h2>
+          <p class="prose">Powderline is a fixed-timestep route demo built from LÖVE primitives and static module imports. It exercises closures, coroutines, table finalizers, and bundled <code>require</code> calls.</p>
+        </div>
+        <div class="feature-layout">
+          <article class="card">
+            <span class="tag">BUILD</span>
+            <h3>Build the examples</h3>
+            <pre class="code-block"># Windows
+examples\build.ps1
+
+# Linux / macOS
+sh examples/build.sh</pre>
+          </article>
+          <article class="card">
+            <span class="tag">RUN</span>
+            <h3>Play the demo</h3>
+            <pre class="code-block"># Windows
+examples\bin\powderline.exe
+
+# Linux / macOS
+examples/bin/powderline</pre>
+          </article>
+          <article class="card">
+            <span class="tag">SELF-TEST</span>
+            <h3>Check deterministic behavior</h3>
+            <pre class="code-block"># Windows
+examples\bin\powderline.exe --selftest
+
+# Linux / macOS
+examples/bin/powderline --selftest</pre>
+            <p>The self-test prints <code>SELFTEST OK</code> when its route, save, and replay checks pass.</p>
+          </article>
+        </div>
+        <p><a class="button" href="https://github.com/flushwhy/luacomp/tree/main/examples/powderline">Browse examples/powderline</a> · <a href="https://github.com/flushwhy/luacomp/blob/main/examples/powderline/README.md">Build and run notes</a></p>
+      </div>
+    </section>
+
+    <section class="section soft" id="advisors">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="kicker">Compiler research</div>
+          <h2>Offline advisors. Deterministic compiler.</h2>
+          <p class="prose">The training workflow stays outside the compiler. Python/NumPy experiments in <code>tools/memory-advisor/layout_packing/</code> compare candidate layouts against a deterministic heuristic baseline, then export a small model artifact for controlled evaluation.</p>
+        </div>
+        <div class="feature-layout">
+          <article class="card">
+            <span class="tag">TRAIN OFFLINE</span>
+            <h3>Measure before integrating</h3>
+            <p>The layout-packing harness trains and evaluates ridge-linear models against synthetic workload families. It records accuracy, regret, slowdown, and risk alongside the deterministic baseline.</p>
+          </article>
+          <article class="card">
+            <span class="tag">VERSIONED ARTIFACT</span>
+            <h3>Portable JSON contract</h3>
+            <p><code>tools/advisors/export_artifact.py</code> emits <code>luacomp.advisor_model/v1</code> with ordered features, weights, labels, confidence threshold, and a canonical SHA-256 digest. The compiler validates the schema and digest without a JSON or crypto dependency.</p>
+          </article>
+          <article class="card">
+            <span class="tag">SAFE FALLBACK</span>
+            <h3>Models cannot invent work</h3>
+            <p>Opt in with <code>LUACOMP_ADVISOR=rank</code> or <code>strict</code> and set <code>LUACOMP_ADVISOR_MODEL</code>. The compiler scores only caller-approved choices; missing, invalid, or low-confidence artifacts fall back to the deterministic profile heuristic. <code>off</code> remains the default.</p>
+          </article>
+        </div>
+        <p class="prose">The separate <code>LUACOMP_MEMORY_ADVISOR</code> report tool is also offline and advisory; it does not rewrite IR or approve a build.</p>
+        <p><a class="button" href="https://github.com/flushwhy/luacomp/tree/main/tools/memory-advisor/layout_packing">Open the offline trainer</a> · <a href="https://github.com/flushwhy/luacomp/blob/main/tools/advisors/README.md">Artifact format</a></p>
+      </div>
+    </section>
+
     <section class="section soft" id="ecosystem">
       <div class="wrap">
         <div class="section-head">
@@ -244,6 +319,8 @@ make test</pre>
       <a href="love.html">LÖVE</a>
       <a href="plugins.html">Plugins</a>
       <a href="limits.html">Limits</a>
+      <a href="index.html#examples">Examples</a>
+      <a href="index.html#advisors">Advisors</a>
     </nav>
   </div></footer>
 </body>

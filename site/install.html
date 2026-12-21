@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+  <link rel="canonical" href="https://flushwhy.github.io/luacomp/install.html">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -24,6 +25,8 @@
         <a href="love.html">LÖVE</a>
         <a href="plugins.html">Plugins</a>
         <a href="limits.html">Limits</a>
+        <a href="index.html#examples">Examples</a>
+        <a href="index.html#advisors">Advisors</a>
       </nav>
       <a class="nav-cta" href="https://github.com/flushwhy/luacomp#readme">Project notes</a>
     </div>
@@ -35,10 +38,10 @@
         <div class="hero-copy">
           <span class="eyebrow">Install</span>
           <h1>Get the compiler. <span>Build once.</span></h1>
-          <p class="lead">You need OCaml, dune, clang, and lld. luacomp builds with one script, then caches the C runtime so later builds are quick.</p>
+          <p class="lead">Install a release archive or package-manager build, choose your compiler driver, and use <code>luacomp doctor</code> to inspect the active toolchain.</p>
           <div class="hero-actions">
-            <a class="button primary" href="#windows">Windows steps</a>
-            <a class="button" href="#linux">Linux steps</a>
+            <a class="button primary" href="#releases">Release downloads</a>
+            <a class="button" href="#toolchains">Toolchain selection</a>
           </div>
         </div>
         <div class="terminal-shell" aria-label="First build command example">
@@ -51,6 +54,84 @@
             </div>
             <div class="term-foot">Illustrative commands only; build details depend on your local toolchain.</div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="releases">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="kicker">Release channels</div>
+          <h2>Choose a bundle or package.</h2>
+          <p class="prose">Versioned releases publish Windows, Linux, and macOS ZIP archives, Linux Debian/RPM packages, a Chocolatey package, and checksums. Rolling builds are published separately as GitHub prereleases.</p>
+          <p><a class="button primary" href="https://github.com/flushwhy/luacomp/releases">Open GitHub Releases</a></p>
+        </div>
+        <div class="feature-layout">
+          <article class="card">
+            <span class="tag">SLIM ZIP</span>
+            <h3>System toolchain</h3>
+            <p><code>luacomp-&lt;platform&gt;.zip</code> includes the compiler, docs, and license without a bundled Zig executable. Use installed clang/lld, or install Zig separately if you want to select it directly.</p>
+          </article>
+          <article class="card">
+            <span class="tag">FULL ZIP</span>
+            <h3>Zig fallback included</h3>
+            <p><code>luacomp-full-&lt;platform&gt;.zip</code> adds the pinned Zig 0.13.0 toolchain under <code>toolchain/zig/</code>. The default <code>auto</code> mode can fall back to this bundled Zig when clang is unavailable.</p>
+          </article>
+          <article class="card">
+            <span class="tag">WINDOWS</span>
+            <h3>ZIP and Chocolatey</h3>
+            <p>Windows release downloads are ZIP archives, not an Inno Setup <code>setup.exe</code>. Chocolatey publishes a <code>.nupkg</code> and declares the <code>llvm</code> dependency for the Windows C toolchain.</p>
+            <pre class="code-block">choco install luacomp
+choco upgrade luacomp</pre>
+          </article>
+          <article class="card">
+            <span class="tag">HOMEBREW</span>
+            <h3>macOS and Linux</h3>
+            <p>The formula lives in <code>flushwhy/homebrew-tap</code>. It provides the supported macOS ARM64 and Linux builds.</p>
+            <pre class="code-block">brew tap flushwhy/homebrew-tap
+brew install luacomp
+brew upgrade luacomp</pre>
+          </article>
+          <article class="card">
+            <span class="tag">LINUX PACKAGES</span>
+            <h3>Debian and RPM</h3>
+            <p>Release automation builds <code>.deb</code> and <code>.rpm</code> packages for amd64 and arm64. Both declare <code>clang</code> and <code>lld</code> as dependencies.</p>
+            <pre class="code-block">sudo apt install ./luacomp_VERSION_amd64.deb
+sudo dnf install ./luacomp-VERSION-x86_64.rpm</pre>
+          </article>
+          <article class="card">
+            <span class="tag">ROLLING</span>
+            <h3>Development prereleases</h3>
+            <p>The rolling workflow updates the <code>rolling</code> GitHub prerelease from <code>main</code>. Treat it as a development build, not a stable version.</p>
+            <p><a href="https://github.com/flushwhy/luacomp/releases/tag/rolling">Open the rolling prerelease</a></p>
+          </article>
+        </div>
+        <div class="note"><strong>Package scope:</strong> the current release workflow builds Debian <code>.deb</code> and RPM <code>.rpm</code> packages. Alpine <code>.apk</code> and Arch <code>.pkg.tar.zst</code> packages are not produced by the current main-branch packaging scripts.</div>
+      </div>
+    </section>
+
+    <section class="section soft" id="toolchains">
+      <div class="wrap split">
+        <div class="prose">
+          <div class="kicker">Compiler driver</div>
+          <h2>Clang first. Zig when needed.</h2>
+          <p><code>--cc &lt;auto|clang|zig&gt;</code> selects the compiler driver. <code>LUACOMP_CC</code> sets the same choice for a shell or CI environment; an explicit CLI flag wins.</p>
+          <p><code>auto</code> is the default: it prefers a working clang, then tries bundled Zig from a full archive, then Zig on <code>PATH</code>. <code>clang</code> forces clang; <code>zig</code> explicitly selects Zig from <code>PATH</code>.</p>
+        </div>
+        <div>
+          <pre class="code-block"># Default selection
+luacomp build game.lua --cc auto -o game
+
+# Force a driver
+luacomp build game.lua --cc clang -o game
+luacomp build game.lua --cc zig -o game
+
+# Or select it for the shell
+LUACOMP_CC=zig luacomp build game.lua -o game
+
+# Inspect the resolved paths and versions
+luacomp doctor</pre>
+          <p class="prose"><code>luacomp doctor</code> reports the active backend, compiler/linker paths and versions, bundled/PATH Zig availability, and runtime-cache status.</p>
         </div>
       </div>
     </section>
@@ -147,6 +228,8 @@ Linux    ~/.cache/luacomp</pre>
       <a href="love.html">LÖVE</a>
       <a href="plugins.html">Plugins</a>
       <a href="limits.html">Limits</a>
+      <a href="index.html#examples">Examples</a>
+      <a href="index.html#advisors">Advisors</a>
     </nav>
   </div></footer>
 </body>

@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+  <link rel="canonical" href="https://flushwhy.github.io/luacomp/lua.html">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -24,6 +25,8 @@
         <a href="love.html">LÖVE</a>
         <a href="plugins.html">Plugins</a>
         <a href="limits.html">Limits</a>
+        <a href="index.html#examples">Examples</a>
+        <a href="index.html#advisors">Advisors</a>
       </nav>
       <a class="nav-cta" href="https://github.com/flushwhy/luacomp#readme">Project notes</a>
     </div>
@@ -70,12 +73,12 @@
           <article class="card">
             <span class="tag">LANGUAGE</span>
             <h3>Control flow and functions</h3>
-            <p>Numeric and generic <code>for</code>, <code>while</code>, <code>repeat</code>, <code>if</code>, varargs, method calls, multiple returns, and closures.</p>
+            <p>Numeric and generic <code>for</code>, <code>while</code>, <code>repeat</code>, <code>if</code>, varargs, method calls, multiple returns, closures, and Lua 5.4 <code>goto</code>/<code>::label::</code> jumps with local-scope validation.</p>
           </article>
           <article class="card">
             <span class="tag">TABLES</span>
             <h3>Tables and metatables</h3>
-            <p>Array and hash parts, metamethods, inheritance, <code>pairs</code>, <code>ipairs</code>, and <code>next</code>.</p>
+            <p>Array and hash parts, metamethods, inheritance, <code>pairs</code>, <code>ipairs</code>, <code>next</code>, and table <code>__gc</code> finalizers. Weak-table modes are not implemented.</p>
           </article>
           <article class="card">
             <span class="tag">LIBRARY</span>
@@ -90,7 +93,7 @@
           <article class="card">
             <span class="tag">THREADS</span>
             <h3>Coroutines</h3>
-            <p>Coroutines use separate stacks. Fibers on Windows, <code>ucontext</code> elsewhere. The collector scans suspended stacks too.</p>
+            <p>Coroutines use separate stacks. Fibers on Windows, <code>ucontext</code> elsewhere. The collector scans suspended stacks too; the automated suites cover coroutine and closure behavior in both dialect modes.</p>
           </article>
         </div>
       </div>
@@ -202,6 +205,8 @@ local circle = require("mods.shapes.circle")</pre>
       <a href="love.html">LÖVE</a>
       <a href="plugins.html">Plugins</a>
       <a href="limits.html">Limits</a>
+      <a href="index.html#examples">Examples</a>
+      <a href="index.html#advisors">Advisors</a>
     </nav>
   </div></footer>
 </body>

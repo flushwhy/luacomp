@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+  <link rel="canonical" href="https://flushwhy.github.io/luacomp/commands.html">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -24,6 +25,8 @@
         <a href="love.html">LÖVE</a>
         <a href="plugins.html">Plugins</a>
         <a href="limits.html">Limits</a>
+        <a href="index.html#examples">Examples</a>
+        <a href="index.html#advisors">Advisors</a>
       </nav>
       <a class="nav-cta" href="https://github.com/flushwhy/luacomp#readme">Project notes</a>
     </div>
@@ -145,6 +148,12 @@ luacomp build game.lua --lua 5.1 -o game</pre>
             <pre>luacomp build game.lua --gui -o game</pre>
           </details>
           <details class="command">
+            <summary><code>--cc &lt;auto|clang|zig&gt;</code></summary>
+            <p>Select the compiler driver. Default <code>auto</code> prefers clang, then bundled Zig from a full archive, then Zig on <code>PATH</code>. <code>LUACOMP_CC</code> sets the same choice; a CLI flag takes precedence.</p>
+            <pre>luacomp build game.lua --cc auto -o game
+luacomp build game.lua --cc zig -o game</pre>
+          </details>
+          <details class="command">
             <summary><code>--plugin &lt;file&gt;</code></summary>
             <p>Link a native plugin. A <code>.c</code> file is compiled with the runtime headers available; a <code>.o</code>, <code>.a</code>, <code>.lib</code>, <code>.dll</code>, or <code>.so</code> is passed to the linker. Repeatable.</p>
             <pre>luacomp build game.lua --plugin sa_glue.c --plugin phonon.lib -o game</pre>
@@ -190,6 +199,8 @@ link</pre>
       <a href="love.html">LÖVE</a>
       <a href="plugins.html">Plugins</a>
       <a href="limits.html">Limits</a>
+      <a href="index.html#examples">Examples</a>
+      <a href="index.html#advisors">Advisors</a>
     </nav>
   </div></footer>
 </body>
