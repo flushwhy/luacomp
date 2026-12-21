@@ -6,6 +6,7 @@
     <title>LuaComp</title>
     <authors>flushwhy</authors>
     <owners>flushwhy</owners>
+    <copyright>Copyright (c) 2026, The luacomp authors</copyright>
     <licenseUrl>https://github.com/flushwhy/luacomp/blob/main/LICENSE</licenseUrl>
     <projectUrl>https://flushwhy.github.io/luacomp/</projectUrl>
     <docsUrl>https://github.com/flushwhy/luacomp#readme</docsUrl>
