@@ -758,6 +758,7 @@ NATIVE(canvas_getHeight) { return ret1(NUMI(canvas_arg(a, n, 0, "getHeight")->h)
 NATIVE(canvas_getDimensions) { Surf *s = canvas_arg(a, n, 0, "getDimensions"); return ret2(NUMI(s->w), NUMI(s->h)); }
 
 NATIVE(canvas_release) {
+  static int release_calls;
   const Value *v = arg_at(a, n, 0);
   if (v->tag != T_TABLE) return ret1(bool_v(0));
   Table *t = v->v.t;
@@ -769,6 +770,11 @@ NATIVE(canvas_release) {
     Value nil = nil_v(), yes = bool_v(1);
     table_setstr(t, str_cstr("_h"), &nil);
     table_setstr(t, str_cstr("_released"), &yes);
+  }
+  release_calls++;
+  if (getenv("CANVAS_SELFTEST") && release_calls % 16 == 0) {
+    fprintf(stderr, "canvas releases: %d\n", release_calls);
+    fflush(stderr);
   }
   return ret1(bool_v(released));
 }
