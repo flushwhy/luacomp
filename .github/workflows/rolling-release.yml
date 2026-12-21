@@ -81,6 +81,26 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
           powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1
           powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\build.ps1
+      - name: Install pinned Zig for full archives
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          ZIG_VERSION: 0.13.0
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}-${{ matrix.arch }}" in
+            linux-amd64) archive="zig-linux-x86_64-${ZIG_VERSION}.tar.xz" ;;
+            linux-arm64) archive="zig-linux-aarch64-${ZIG_VERSION}.tar.xz" ;;
+            macos-arm64) archive="zig-macos-aarch64-${ZIG_VERSION}.tar.xz" ;;
+            *) echo "unsupported Zig bundle target" >&2; exit 1 ;;
+          esac
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${archive}" -o "$RUNNER_TEMP/$archive"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          extracted="${archive%.tar.xz}"
+          mkdir -p toolchain/zig
+          install -m 0755 "$RUNNER_TEMP/$extracted/zig" toolchain/zig/zig
+          cp "$RUNNER_TEMP/$extracted/LICENSE" toolchain/zig/LICENSE
+          test "$(toolchain/zig/zig version)" = "$ZIG_VERSION"
       - name: Package Linux or macOS archives
         if: runner.os != 'Windows'
         run: |
@@ -95,6 +115,58 @@ jobs:
             sh scripts/package.sh dist macos
             sh scripts/package.sh dist macos-arm64
           fi
+      - name: Install pinned Zig for full archives
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          ZIG_VERSION: 0.13.0
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}-${{ matrix.arch }}" in
+            linux-amd64) archive="zig-linux-x86_64-${ZIG_VERSION}.tar.xz" ;;
+            linux-arm64) archive="zig-linux-aarch64-${ZIG_VERSION}.tar.xz" ;;
+            macos-arm64) archive="zig-macos-aarch64-${ZIG_VERSION}.tar.xz" ;;
+            *) echo "unsupported Zig bundle target" >&2; exit 1 ;;
+          esac
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${archive}" -o "$RUNNER_TEMP/$archive"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          extracted="${archive%.tar.xz}"
+          mkdir -p toolchain/zig
+          install -m 0755 "$RUNNER_TEMP/$extracted/zig" toolchain/zig/zig
+          cp "$RUNNER_TEMP/$extracted/LICENSE" toolchain/zig/LICENSE
+          test "$(toolchain/zig/zig version)" = "$ZIG_VERSION"
+      - name: Package Linux or macOS archives
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0755 luacomp "dist/luacomp-${{ matrix.platform }}-${{ matrix.arch }}"
+          if [[ "${{ matrix.platform }}" == linux && "${{ matrix.arch }}" == amd64 ]]; then
+            sh scripts/package.sh dist linux
+          elif [[ "${{ matrix.platform }}" == linux ]]; then
+            sh scripts/package.sh dist linux-arm64
+          else
+            sh scripts/package.sh dist macos
+            sh scripts/package.sh dist macos-arm64
+          fi
+      - name: Install pinned Zig for full archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ZIG_VERSION: 0.13.0
+        run: |
+          $archive = "zig-windows-x86_64-$env:ZIG_VERSION.zip"
+          $download = Join-Path $env:RUNNER_TEMP $archive
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/$archive" -OutFile $download
+          $extract = Join-Path $env:RUNNER_TEMP 'zig-full'
+          Expand-Archive -Path $download -DestinationPath $extract -Force
+          $source = Join-Path $extract "zig-windows-x86_64-$env:ZIG_VERSION"
+          $destination = Join-Path $PWD 'toolchain/zig'
+          New-Item -ItemType Directory -Force $destination | Out-Null
+          Copy-Item (Join-Path $source 'zig.exe') $destination -Force
+          Copy-Item (Join-Path $source 'LICENSE') $destination -Force
+          $version = & (Join-Path $destination 'zig.exe') version
+          if ($version -ne $env:ZIG_VERSION) { throw "Unexpected Zig version: $version" }
       - name: Package Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
