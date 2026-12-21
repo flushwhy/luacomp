@@ -52,6 +52,10 @@ let die msg = Ui.abort (); prerr_endline ("luacomp: " ^ msg); exit 1
 
 (* ---------- loading and compiling Lua ---------- *)
 
+let starts_with prefix value =
+  String.length value >= String.length prefix
+  && String.sub value 0 (String.length prefix) = prefix
+
 let module_candidates dir name =
   let rel = String.concat Filename.dir_sep (String.split_on_char '.' name) in
   [ Filename.concat dir (rel ^ ".lua"); Filename.concat (Filename.concat dir rel) "init.lua" ]
@@ -70,21 +74,26 @@ let love_syntax_hint path =
         try Lexer.tokenize source |> Array.to_list |> List.map (fun token -> token.Lexer.tok)
         with Lexer.Error _ -> []
       in
-      let rec has_love_reference previous = function
-        | Lexer.Name "love" :: rest ->
-          let declaration =
-            previous = Some (Lexer.Kw "local")
-            || previous = Some (Lexer.Kw "function")
-            || (match rest with Lexer.Sym "=" :: _ -> true | _ -> false)
+      let rec has_love_reference = function
+        | Lexer.Kw "local" :: Lexer.Kw "function" :: Lexer.Name _ :: rest ->
+          has_love_reference rest
+        | Lexer.Kw "local" :: rest ->
+          let rec skip_declaration = function
+            | Lexer.Sym "=" :: rest -> has_love_reference rest
+            | [] -> false
+            | _ :: rest -> skip_declaration rest
           in
-          if declaration then has_love_reference (Some (Lexer.Name "love")) rest else true
-        | token :: rest -> has_love_reference (Some token) rest
+          skip_declaration rest
+        | Lexer.Sym ("." | ":") :: Lexer.Name "love" :: rest -> has_love_reference rest
+        | Lexer.Name "love" :: rest -> true
+        | _ :: rest -> has_love_reference rest
         | [] -> false
       in
-      let uses_love = has_love_reference None tokens in
+      let uses_love = has_love_reference tokens in
       let requires =
         let rec collect = function
           | Lexer.Name "require" :: Lexer.Sym "(" :: Lexer.Str name :: rest -> name :: collect rest
+          | Lexer.Name "require" :: Lexer.Str name :: rest -> name :: collect rest
           | _ :: rest -> collect rest
           | [] -> []
         in
@@ -94,7 +103,7 @@ let love_syntax_hint path =
       uses_love
       || List.exists
            (fun name ->
-              String.length name >= 4 && String.sub name 0 4 = "love"
+              name = "love" || starts_with "love." name
               || match List.find_opt Sys.file_exists (module_candidates dir name) with
                  | Some module_file -> visit module_file
                  | None -> false)
@@ -103,7 +112,7 @@ let love_syntax_hint path =
   in
   visit path
 
-let load_program ~love path =
+let load_program ?(detect_love = true) ~love path =
   let ids = ref 0 and fids = ref 0 in
   let names = ref [] and source_texts = ref [] in
   let parse_src ?display fid file src =
@@ -176,12 +185,15 @@ let load_program ~love path =
     && String.sub value 0 (String.length prefix) = prefix
   in
   let uses_love =
-    (try ignore (Resolve.run chunks) with Resolve.Error _ -> ());
-    List.exists
-      (fun chunk ->
-         List.mem "love" (Walk.globals chunk)
-         || List.exists (fun name -> starts_with "love" name) (Walk.requires chunk))
-      chunks
+    if not detect_love then false
+    else begin
+      (try ignore (Resolve.run chunks) with Resolve.Error _ -> ());
+      List.exists
+        (fun chunk ->
+           List.mem "love" (Walk.globals chunk)
+           || List.exists (fun name -> name = "love" || starts_with "love." name) (Walk.requires chunk))
+        chunks
+    end
   in
   let source_digest =
     Digest.to_hex
@@ -364,19 +376,28 @@ let build args =
   in
   Ui.init ~plain:!plain;
   let started_at = Ui.now () in
+  let explicit_runtime = match !runtime_flag with Some ("core" | "love") -> true | _ -> false in
+  (match !runtime_flag, !love_flag with
+   | Some "core", Some true | Some "love", Some false ->
+     prerr_endline "luacomp: conflicting --runtime and --love/--no-love flags";
+     exit 2
+   | _ -> ());
   let dialect_before_detection = !Lexer.lua51 in
-  let syntax_hint = love_syntax_hint file in
+  let needs_detection = not explicit_runtime && !love_flag = None in
+  let syntax_hint = if needs_detection then love_syntax_hint file else false in
   if syntax_hint && not !lua_set then Lexer.lua51 := true;
   let detected_love =
-    let _, _, _, _, detected = load_program ~love:false file in
-    detected
+    if not needs_detection then false
+    else let _, _, _, _, detected = load_program ~detect_love:true ~love:false file in detected
   in
   let love =
-    match !runtime_flag with
-    | Some "core" -> false
-    | Some "love" -> true
-    | Some "auto" -> detected_love
-    | _ -> (match !love_flag with Some enabled -> enabled | None -> detected_love)
+    match !runtime_flag, !love_flag with
+    | Some "core", _ -> false
+    | Some "love", _ -> true
+    | Some "auto", Some enabled -> enabled
+    | Some "auto", None -> detected_love
+    | None, Some enabled -> enabled
+    | None, None -> detected_love
   in
   prerr_endline ("[luacomp] runtime: " ^ if love then "core + love" else "core");
   if not !lua_set then Lexer.lua51 := (love || dialect_before_detection);
