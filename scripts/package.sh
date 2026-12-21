@@ -19,6 +19,7 @@ new_package() {
   name=$1
   with_compiler=$2
   with_examples=$3
+  with_zig=$4
   stage=$(mktemp -d)
   trap 'rm -rf "$stage"' EXIT
 
@@ -38,6 +39,18 @@ new_package() {
     cp -R "$root/docs/." "$stage/docs/"
   fi
 
+  if [ "$with_zig" -eq 1 ]; then
+    zig="$root/toolchain/zig/zig"
+    [ -f "$zig" ] || zig="$root/toolchain/zig/zig.exe"
+    if [ ! -f "$zig" ]; then
+      echo "bundled Zig not found; prepare toolchain/zig before making -full archives" >&2
+      exit 1
+    fi
+    mkdir -p "$stage/toolchain/zig"
+    cp "$zig" "$stage/toolchain/zig/$(basename "$zig")"
+    if [ -f "$root/toolchain/zig/LICENSE" ]; then cp "$root/toolchain/zig/LICENSE" "$stage/toolchain/zig/"; fi
+  fi
+
   if [ "$with_examples" -eq 1 ]; then
     mkdir -p "$stage/examples"
     cp -R "$root/examples/." "$stage/examples/"
@@ -51,6 +64,8 @@ new_package() {
   trap - EXIT
 }
 
-new_package luacomp 1 0
-new_package luacomp-examples 1 1
-new_package examples 0 1
+new_package luacomp 1 0 0
+new_package luacomp-full 1 0 1
+new_package luacomp-examples 1 1 0
+new_package examples 0 1 0
+

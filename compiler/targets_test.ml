@@ -48,6 +48,9 @@ let () =
     | Error message -> "error " ^ message
   in
   check "auto keeps clang" (sel ~requested:"auto" ~clang_found:true ~zig_on_path:true ~bundled:None) "ok clang false";
+  check "auto prefers clang over bundled zig"
+    (sel ~requested:"auto" ~clang_found:true ~zig_on_path:true ~bundled:(Some "b/zig"))
+    "ok clang false";
   check "auto falls back to bundled zig"
     (sel ~requested:"auto" ~clang_found:false ~zig_on_path:false ~bundled:(Some "tool/zig/zig"))
     "ok tool/zig/zig cc true";
@@ -74,3 +77,4 @@ let () =
 
   if !failures > 0 then exit 1;
   print_endline "targets ok"
+

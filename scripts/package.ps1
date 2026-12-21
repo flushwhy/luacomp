@@ -39,7 +39,8 @@ function New-Package {
   param(
     [string]$Name,
     [bool]$WithCompiler,
-    [bool]$WithExamples
+    [bool]$WithExamples,
+    [bool]$WithZig
   )
 
   $stage = Join-Path $env:TEMP "luacomp-package-$Name-$Platform"
@@ -61,6 +62,15 @@ function New-Package {
       $docs = Join-Path $stage "docs"
       New-Item -ItemType Directory -Force $docs | Out-Null
       Copy-Item -Recurse -Force (Join-Path $root "docs\*") $docs
+    }
+
+    if ($WithZig) {
+      $zigSource = Join-Path $root "toolchain/zig"
+      if (-not (Test-Path (Join-Path $zigSource "zig.exe"))) { throw "bundled Zig not found; prepare toolchain/zig before making -full archives" }
+      $zigDestination = Join-Path $stage "toolchain/zig"
+      New-Item -ItemType Directory -Force $zigDestination | Out-Null
+      Copy-Item (Join-Path $zigSource "zig.exe") $zigDestination -Force
+      if (Test-Path (Join-Path $zigSource "LICENSE")) { Copy-Item (Join-Path $zigSource "LICENSE") $zigDestination -Force }
     }
 
     if ($WithExamples) {
@@ -85,6 +95,8 @@ function New-Package {
   }
 }
 
-New-Package -Name "luacomp" -WithCompiler $true -WithExamples $false
-New-Package -Name "luacomp-examples" -WithCompiler $true -WithExamples $true
-New-Package -Name "examples" -WithCompiler $false -WithExamples $true
+New-Package -Name "luacomp" -WithCompiler $true -WithExamples $false -WithZig $false
+New-Package -Name "luacomp-full" -WithCompiler $true -WithExamples $false -WithZig $true
+New-Package -Name "luacomp-examples" -WithCompiler $true -WithExamples $true -WithZig $false
+New-Package -Name "examples" -WithCompiler $false -WithExamples $true -WithZig $false
+

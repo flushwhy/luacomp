@@ -269,10 +269,8 @@ let build args =
   let clang_found = String.trim (Build.capture cc [ "--version" ]) <> "" in
   let zig_on_path = Build.capture [ "zig" ] [ "version" ] <> "" in
   let bundled_zig () =
-    let dir = Filename.dirname Sys.executable_name in
-    let exe = if Sys.win32 then "zig.exe" else "zig" in
-    let path = Filename.concat dir (Filename.concat "toolchain" (Filename.concat "zig" exe)) in
-    if Sys.file_exists path then Some path else None
+    let path = Build.bundled_zig_path () in
+    if Build.executable path then Some path else None
   in
   let requested =
     Targets.resolve_requested ~cli:!cc_choice ~env:(Sys.getenv_opt "LUACOMP_CC")
@@ -375,9 +373,11 @@ let () =
   | [ "doctor" ] ->
     Ui.init ~plain:false;
     Printf.printf "\n %s doctor\n\n" (Ui.bold (Ui.cyan "luacomp"));
-    Build.doctor (cc_words ());
+    let requested = Targets.resolve_requested ~cli:None ~env:(Sys.getenv_opt "LUACOMP_CC") in
+    let healthy = Build.doctor ~requested (cc_words ()) in
     print_newline ();
-    Ui.shutdown ()
+    Ui.shutdown ();
+    if not healthy then exit 1
   | [ "clean-cache" ] ->
     let root = Build.cache_root () in
     let size = Build.dir_size root in
@@ -385,3 +385,4 @@ let () =
     Printf.printf "removed %s (%s)\n" root (Ui.fmt_size size)
   | [ "--help" ] | [ "-h" ] | [ "help" ] -> print_string usage
   | _ -> prerr_string usage; exit 2
+
