@@ -67,7 +67,13 @@ int aplat_open(int rate) {
   WAVEFORMATEX fmt = { WAVE_FORMAT_PCM, 2, (DWORD)rate, (DWORD)rate * 4, 4, 16, 0 };
   InitializeCriticalSection(&cs);
   event = CreateEventW(NULL, FALSE, FALSE, NULL);
-  if (waveOutOpen(&hwo, WAVE_MAPPER, &fmt, (DWORD_PTR)event, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) return 0;
+  if (!event || waveOutOpen(&hwo, WAVE_MAPPER, &fmt, (DWORD_PTR)event, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
+    if (event) CloseHandle(event);
+    event = NULL;
+    DeleteCriticalSection(&cs);
+    hwo = NULL;
+    return 0;
+  }
   for (int i = 0; i < BUFFERS; i++) {
     hdr[i].lpData = (LPSTR)bufs[i];
     hdr[i].dwBufferLength = sizeof bufs[i];

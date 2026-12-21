@@ -97,7 +97,8 @@ if (Test-Path (Join-Path $canvasDir "main.lua")) {
   if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  canvas (compile)"; $fail++ }
   else {
     $env:CANVAS_SELFTEST = "1"; $env:LOVE_FRAMES = "1"
-    $output = @(& $exe 2>&1); $code = $LASTEXITCODE
+    Push-Location $canvasDir
+    try { $output = @(& $exe 2>&1); $code = $LASTEXITCODE } finally { Pop-Location }
     Remove-Item Env:CANVAS_SELFTEST, Env:LOVE_FRAMES -ErrorAction SilentlyContinue
     if ($code -eq 0 -and ($output -match 'CANVAS SELFTEST OK')) { Write-Host "ok    canvas selftest"; $pass++ }
     else { Write-Host "FAIL  canvas selftest (exit $code)"; $output | ForEach-Object { Write-Host $_ }; $fail++ }
