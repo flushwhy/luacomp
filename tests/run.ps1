@@ -227,5 +227,38 @@ if ($examplesBuilt) {
   }
 }
 
+# Powderline self-check. Covers identity-guarded swap-removal, signed replay
+# aims, memoized save reads with one write, and deterministic affix replay.
+if ($examplesBuilt) {
+  $powderExe = Join-Path $exampleBin "powderline.exe"
+  if (-not (Test-Path $powderExe)) { $powderExe = Join-Path $exampleBin "powderline" }
+  if (-not (Test-Path $powderExe)) {
+    Write-Host "FAIL  powderline example missing"
+    $fail++
+  } else {
+    $env:POWDERLINE_SAVE_PATH = Join-Path $tmp "powderline.save"
+    $env:LOVE_FRAMES = "1"
+    Remove-Item $env:POWDERLINE_SAVE_PATH -ErrorAction SilentlyContinue
+    $selftestOut = Join-Path $tmp "powderline-selftest.out"
+    $selftestErr = Join-Path $tmp "powderline-selftest.err"
+    Remove-Item $selftestOut, $selftestErr -ErrorAction SilentlyContinue
+    # --gui hides the console, so wait for the process and capture redirected streams.
+    $process = Start-Process -FilePath $powderExe -ArgumentList @("--selftest") `
+      -WorkingDirectory $exampleBin -Wait -PassThru `
+      -RedirectStandardOutput $selftestOut -RedirectStandardError $selftestErr
+    $code = $process.ExitCode
+    $output = @(Get-Content $selftestOut -ErrorAction SilentlyContinue) + @(Get-Content $selftestErr -ErrorAction SilentlyContinue)
+    Remove-Item Env:POWDERLINE_SAVE_PATH, Env:LOVE_FRAMES -ErrorAction SilentlyContinue
+    if ($code -eq 0 -and ($output -match 'SELFTEST OK')) {
+      Write-Host "ok    powderline selftest"
+      $pass++
+    } else {
+      Write-Host "FAIL  powderline selftest (exit $code)"
+      $output | ForEach-Object { Write-Host $_ }
+      $fail++
+    }
+  }
+}
+
 Write-Host "$pass passed, $fail failed"
 if ($fail -gt 0) { exit 1 }
