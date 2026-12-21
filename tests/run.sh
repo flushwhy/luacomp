@@ -93,6 +93,13 @@ if [ -f tests/plugin/myplug.c ]; then
   fi
 fi
 
+# Runtime pack selection and extraction regressions.
+if LUACOMP="$LUACOMP" sh tests/runtime-packs.sh; then
+  pass=$((pass+7))
+else
+  echo "FAIL  runtime packs"; fail=$((fail+1))
+fi
+
 # goto/label compile-error regressions: invalid programs must fail with the
 # documented message instead of emitting broken code.
 if [ -d tests/goto_invalid ]; then

@@ -21,11 +21,11 @@
   (run %{exe:targets_test.exe})))
 
 (rule
- (targets runtime_src.ml)
- (deps ../runtime/stb_vorbis_impl.h ../runtime/third_party/minimp3.h ../runtime/love_audio_win.c ../runtime/love_audio_null.c ../runtime/love_audio.c ../runtime/love_audio.h ../runtime/lr.h ../runtime/lr_plugin.h ../runtime/gc.c ../runtime/table.c ../runtime/value.c ../runtime/coroutine.c ../runtime/lib_base.c ../runtime/lib_string.c ../runtime/lib_misc.c ../runtime/love_platform.h ../runtime/love.c ../runtime/love_null.c ../runtime/love_win.c ../runtime/stb_image.h ../runtime/stb_truetype.h ../runtime/font_data.h ../runtime/love_prelude.lua)
+ (targets core_runtime_src.ml)
+ (deps ../runtime/lr.h ../runtime/lr_plugin.h ../runtime/gc.c ../runtime/table.c ../runtime/value.c ../runtime/coroutine.c ../runtime/lib_base.c ../runtime/lib_string.c ../runtime/lib_misc.c)
  (action
   (with-stdout-to
-   runtime_src.ml
+   core_runtime_src.ml
    (progn
     (echo "let files = [\n")
     (echo "(\"lr.h\", {rt|")
@@ -55,6 +55,17 @@
     (echo "(\"lib_misc.c\", {rt|")
     (cat ../runtime/lib_misc.c)
     (echo "|rt});\n")
+    (echo "]\n")
+   ))))
+
+(rule
+ (targets love_runtime_src.ml)
+ (deps ../runtime/love_platform.h ../runtime/love.c ../runtime/love_null.c ../runtime/love_win.c ../runtime/love_audio.h ../runtime/love_audio.c ../runtime/love_audio_null.c ../runtime/love_audio_win.c ../runtime/stb_image.h ../runtime/stb_truetype.h ../runtime/font_data.h ../runtime/stb_vorbis_impl.h ../runtime/third_party/minimp3.h ../runtime/love_prelude.lua)
+ (action
+  (with-stdout-to
+   love_runtime_src.ml
+   (progn
+    (echo "let files = [\n")
     (echo "(\"love_platform.h\", {rt|")
     (cat ../runtime/love_platform.h)
     (echo "|rt});\n")
@@ -66,15 +77,6 @@
     (echo "|rt});\n")
     (echo "(\"love_win.c\", {rt|")
     (cat ../runtime/love_win.c)
-    (echo "|rt});\n")
-    (echo "(\"stb_image.h\", {rt|")
-    (cat ../runtime/stb_image.h)
-    (echo "|rt});\n")
-    (echo "(\"stb_truetype.h\", {rt|")
-    (cat ../runtime/stb_truetype.h)
-    (echo "|rt});\n")
-    (echo "(\"font_data.h\", {rt|")
-    (cat ../runtime/font_data.h)
     (echo "|rt});\n")
     (echo "(\"love_audio.h\", {rt|")
     (cat ../runtime/love_audio.h)
@@ -88,17 +90,29 @@
     (echo "(\"love_audio_win.c\", {rt|")
     (cat ../runtime/love_audio_win.c)
     (echo "|rt});\n")
+    (echo "(\"stb_image.h\", {rt|")
+    (cat ../runtime/stb_image.h)
+    (echo "|rt});\n")
+    (echo "(\"stb_truetype.h\", {rt|")
+    (cat ../runtime/stb_truetype.h)
+    (echo "|rt});\n")
+    (echo "(\"font_data.h\", {rt|")
+    (cat ../runtime/font_data.h)
+    (echo "|rt});\n")
     (echo "(\"stb_vorbis_impl.h\", {rt|")
     (cat ../runtime/stb_vorbis_impl.h)
     (echo "|rt});\n")
     (echo "(\"minimp3.h\", {rt|")
     (cat ../runtime/third_party/minimp3.h)
     (echo "|rt});\n")
+    (echo "(\"love_prelude.lua\", {rt|")
+    (cat ../runtime/love_prelude.lua)
+    (echo "|rt});\n")
     (echo "]\n")
     (echo "let prelude = {rt|")
     (cat ../runtime/love_prelude.lua)
-    (echo "|rt}\n")))))
-
+    (echo "|rt}\n")
+   ))))
 (executable
  (name advisor_artifact_test)
  (modules advisor_artifact_test advisor_artifact)
