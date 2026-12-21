@@ -212,20 +212,6 @@ p { color: var(--muted); }
   opacity: 0.56;
   transform: rotate(-24deg) scaleY(0.72);
 }
-.hero::after {
-  position: absolute;
-  z-index: -1;
-  content: "SECTOR 07  //  UNKNOWN OBJECT";
-  right: 5%;
-  bottom: 14%;
-  padding: 7px 10px;
-  border: 1px solid rgba(255, 198, 109, 0.22);
-  color: rgba(255, 198, 109, 0.55);
-  background: rgba(9, 8, 23, 0.45);
-  font: 0.62rem "DM Mono", monospace;
-  letter-spacing: 0.16em;
-  transform: rotate(5deg);
-}
 .hero-grid {
   position: relative;
   display: grid;
@@ -458,20 +444,11 @@ h3 {
 
 .feature-layout {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
 }
-.feature-layout .card { grid-column: span 4; }
-.feature-layout .card:first-child {
-  grid-column: span 7;
-  transform: rotate(-1deg) translateY(2px);
-}
-.feature-layout .card:nth-child(2) { grid-column: span 5; transform: rotate(1.2deg) translateY(22px); }
-.feature-layout .card:nth-child(3) { grid-column: span 4; transform: rotate(-1.5deg) translateY(14px); }
-.feature-layout .card:nth-child(4) { grid-column: span 5; transform: rotate(1deg) translateY(34px); }
-.feature-layout .card:nth-child(5) { grid-column: span 3; transform: rotate(-0.8deg) translateY(-5px); }
-.feature-layout .card:first-child p { max-width: 58ch; }
+.feature-layout .card { min-width: 0; }
 
 .steps { display: grid; gap: 14px; }
 .step {
@@ -592,13 +569,11 @@ h3 {
 
 .eco-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
 }
-.eco-grid .card:nth-child(1) { transform: rotate(-1deg) translateY(4px); }
-.eco-grid .card:nth-child(2) { transform: rotate(1.2deg) translateY(34px); }
-.eco-grid .card:nth-child(3) { transform: rotate(-0.6deg) translateY(-12px); }
+.eco-grid .card { transform: none; }
 .eco-card p { min-height: 4.5em; }
 .eco-card a { font-weight: 700; font-size: 0.88rem; }
 
@@ -688,15 +663,6 @@ footer {
   .hero-grid, .split, .split.reverse, .support-inner { grid-template-columns: 1fr; gap: 38px; }
   .hero .terminal-shell { width: min(100%, 760px); margin-inline: auto; transform: rotate(0.8deg); }
   .split.reverse > .code-card { order: 0; }
-  .feature-layout .card,
-  .feature-layout .card:first-child,
-  .feature-layout .card:nth-child(2),
-  .feature-layout .card:nth-child(3),
-  .feature-layout .card:nth-child(4),
-  .feature-layout .card:nth-child(5) {
-    grid-column: span 6;
-    transform: none;
-  }
   .eco-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .eco-grid .card { transform: none !important; }
   .step:nth-child(even), .step:nth-child(odd) { transform: none; }
@@ -704,6 +670,7 @@ footer {
 }
 
 @media (max-width: 620px) {
+  html { scroll-padding-top: 128px; }
   .wrap { width: min(var(--max), calc(100% - 30px)); }
   .nav { min-height: 64px; gap: 12px; padding: 10px 0; }
   .navlinks {
@@ -720,7 +687,6 @@ footer {
   .nav-cta { margin-left: auto; padding: 8px 12px; }
   .hero { padding: 54px 0 64px; }
   .hero::before { right: -72px; top: 7%; width: 190px; opacity: 0.34; }
-  .hero::after { right: 4%; bottom: 5%; font-size: 0.52rem; }
   h1 { max-width: 11ch; font-size: clamp(2.85rem, 14vw, 4.3rem); }
   h2 { font-size: clamp(2rem, 10vw, 2.7rem); }
   .hero-grid { gap: 32px; }
