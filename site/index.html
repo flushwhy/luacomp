@@ -27,8 +27,6 @@
         <a href="limits.html">Limits</a>
         <a href="index.html#examples">Examples</a>
         <a href="index.html#advisors">Advisors</a>
-        <a href="#examples">Examples</a>
-        <a href="#advisors">Advisors</a>
       </nav>
       <a class="nav-cta" href="https://github.com/flushwhy/luacomp#readme">Project notes</a>
     </div>
@@ -175,7 +173,7 @@ make test</pre>
       </div>
     </section>
 
-    <section class="section" id="commands">
+    <section class="section soft" id="commands">
       <div class="wrap">
         <div class="section-head">
           <div class="kicker">The toolbox</div>
@@ -192,6 +190,10 @@ make test</pre>
           <article class="command"><code>--plain</code><p>Use plain text progress output.</p></article>
           <article class="command"><code>--no-infer</code><p>Turn off numeric type inference.</p></article>
           <article class="command"><code>--plugin &lt;file&gt;</code><p>Link a C plugin or SDK library into the executable.</p></article>
+          <article class="command"><code>--cc &lt;auto|clang|zig&gt;</code><p>Select the C compiler driver.</p></article>
+          <article class="command"><code>--target &lt;triple&gt;</code><p>Set the compilation target triple.</p></article>
+          <article class="command"><code>--gui</code><p>Build a GUI application without a console window where supported.</p></article>
+          <article class="command"><code>plugin-stubs</code><p>Generate plugin-facing stub declarations for a native integration.</p></article>
         </div>
         <p><a class="button" href="commands.html">All commands and flags</a></p>
       </div>
@@ -249,25 +251,25 @@ examples/bin/powderline --selftest</pre>
           <article class="card">
             <span class="tag">TRAIN OFFLINE</span>
             <h3>Measure before integrating</h3>
-            <p>The layout-packing harness trains and evaluates ridge-linear models against synthetic workload families. It records accuracy, regret, slowdown, and risk alongside the deterministic baseline.</p>
+            <p>The <code>layout_packing</code> task evaluates candidate memory layouts against the deterministic layout heuristic. Offline experiments compare ridge-linear models across synthetic workload families and record accuracy, regret, slowdown, and risk.</p>
           </article>
           <article class="card">
             <span class="tag">VERSIONED ARTIFACT</span>
             <h3>Portable JSON contract</h3>
-            <p><code>tools/advisors/export_artifact.py</code> emits <code>luacomp.advisor_model/v1</code> with ordered features, weights, labels, confidence threshold, and a canonical SHA-256 digest. The compiler validates the schema and digest without a JSON or crypto dependency.</p>
+            <p><code>tools/advisors/export_artifact.py</code> emits <code>luacomp.advisor_model/v1</code> for the supported <code>layout_packing</code> and <code>guard_outcome</code> tasks. For <code>guard_outcome</code>, the exact ordered features are <code>hits</code>, <code>falls</code>, <code>candidate_keep</code>, and <code>candidate_skip</code>. Artifacts carry weights, labels, a confidence threshold, and a canonical SHA-256 digest.</p>
           </article>
           <article class="card">
             <span class="tag">SAFE FALLBACK</span>
             <h3>Models cannot invent work</h3>
-            <p>Opt in with <code>LUACOMP_ADVISOR=rank</code> or <code>strict</code> and set <code>LUACOMP_ADVISOR_MODEL</code>. The compiler scores only caller-approved choices; missing, invalid, or low-confidence artifacts fall back to the deterministic profile heuristic. <code>off</code> remains the default.</p>
+            <p>Set <code>LUACOMP_PROFILE=&lt;path&gt;</code> to collect runtime profile counters. <code>LUACOMP_ADVISOR</code> supports <code>off</code> (default), <code>auto</code>, <code>conservative</code>, <code>rank</code>, and <code>strict</code>; set <code>LUACOMP_ADVISOR_MODEL=&lt;path&gt;</code> for the JSON model used by <code>rank</code> or <code>strict</code>. For <code>guard_outcome</code>, the compiler only offers <code>keep</code> and, when already legal under the deterministic rule, <code>skip</code>. Missing, invalid, or low-confidence artifacts fall back to the deterministic profile decision.</p>
           </article>
         </div>
-        <p class="prose">The separate <code>LUACOMP_MEMORY_ADVISOR</code> report tool is also offline and advisory; it does not rewrite IR or approve a build.</p>
+        <p class="prose">The separate <a href="https://github.com/flushwhy/luacomp/blob/main/docs/MEMORY_ADVISOR.md"><code>LUACOMP_MEMORY_ADVISOR</code></a> report tool supports <code>off|rank|strict</code> (default <code>off</code>) and is advisory: it does not rewrite IR or approve a build. Its <code>fixed-weights-v1.json</code> ranker is hand-weighted and explicitly non-learned.</p>
         <p><a class="button" href="https://github.com/flushwhy/luacomp/tree/main/tools/memory-advisor/layout_packing">Open the offline trainer</a> · <a href="https://github.com/flushwhy/luacomp/blob/main/tools/advisors/README.md">Artifact format</a></p>
       </div>
     </section>
 
-    <section class="section soft" id="ecosystem">
+    <section class="section" id="ecosystem">
       <div class="wrap">
         <div class="section-head">
           <div class="kicker">Bring your own tools</div>
