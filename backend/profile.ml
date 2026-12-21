@@ -74,3 +74,8 @@ let skip_lines t =
     (fun id entry -> if should_skip_entry entry then Hashtbl.add result id ())
     t.entries;
   result
+
+(* Stable, sorted view for offline advisor candidate generation. *)
+let all_entries t =
+  Hashtbl.fold (fun id entry acc -> (id, entry) :: acc) t.entries []
+  |> List.sort (fun (left, _) (right, _) -> Int.compare left right)

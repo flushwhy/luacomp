@@ -46,6 +46,8 @@ let advisor_mode () =
       | "0" | "off" | "none" | "false" -> "off"
       | "1" | "true" | "yes" | "auto" -> "auto"
       | "conservative" -> "conservative"
+      | "rank" -> "rank"
+      | "strict" -> "strict"
       | other ->
         prerr_endline ("luacomp: unknown LUACOMP_ADVISOR value: " ^ other ^ "; using default fast paths");
         "off"

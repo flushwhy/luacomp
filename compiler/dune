@@ -4,7 +4,7 @@
 
 (executable
  (name main)
- (modules (:standard \ targets_test targets))
+ (modules (:standard \ targets_test targets advisor_artifact_test))
  (libraries frontend backend unix threads.posix targets)
  (foreign_stubs
   (language c)
@@ -98,3 +98,14 @@
     (echo "let prelude = {rt|")
     (cat ../runtime/love_prelude.lua)
     (echo "|rt}\n")))))
+
+(executable
+ (name advisor_artifact_test)
+ (modules advisor_artifact_test advisor_artifact)
+ (libraries str))
+
+(rule
+ (alias runtest)
+ (deps ../tests/advisor-artifact/linear-v1.json ../tools/advisors/export_artifact.py)
+ (action
+  (run %{exe:advisor_artifact_test.exe})))

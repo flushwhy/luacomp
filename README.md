@@ -95,6 +95,8 @@ The first build takes a few seconds. Later builds are faster because runtime obj
 
 An opt-in profile can guide optional fast paths. Build a training binary with `LUACOMP_PROFILE=profile.txt`, run a representative workload, then build with `LUACOMP_ADVISOR=auto LUACOMP_PROFILE=profile.txt`. Profiles carry a version and source digest; stale or malformed files warn and fall back to today's emission. `LUACOMP_ADVISOR=conservative` disables optional shortcuts without a profile. None of this changes Lua semantics: every decision keeps the canonical runtime helpers and their guards. Normal builds do not pay for counters.
 
+Offline advisor models can also be exported as `luacomp.advisor_model/v1` JSON with `python tools/advisors/export_artifact.py ridge-model.json advisor-model.json`. The input is a `ridge_linear` model with ordered `feature_names`, matching `weights`, `bias`, `task`, and optional `labels`/`min_confidence`. The exporter writes a canonical SHA-256 digest; model artifacts never contain a source digest. The OCaml compiler validates the schema, task, feature order, and digest without a JSON or crypto dependency. For guard-outcome decisions, use `LUACOMP_ADVISOR=rank` or `strict` with `LUACOMP_PROFILE=profile.txt` and `LUACOMP_ADVISOR_MODEL=advisor-model.json`. Only `keep`/`skip` candidates permitted by the compiler are scored; invalid, missing, or low-confidence artifacts warn once and retain the deterministic profile heuristic. `off` remains the default and `auto`/`conservative` retain their existing behavior.
+
 ## Cross-compiling (macOS/Linux -> Windows / Linux)
 
 Install [zig](https://ziglang.org) and build for another target with `--cc zig`:
