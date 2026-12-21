@@ -80,10 +80,12 @@ function love.load()
   replacement:release()
 
   local function abandon_canvases()
-    for _ = 1, 255 do
+    for _ = 1, 254 do
       local abandoned = love.graphics.newCanvas(1, 1)
     end
   end
+  -- 254 slots remain after the three earlier allocations and explicit releases.
+  -- Fill, but do not overrun, the fixed 256-handle table before forcing GC.
   abandon_canvases()
   collectgarbage("collect")
   local after_gc = love.graphics.newCanvas(1, 1)
