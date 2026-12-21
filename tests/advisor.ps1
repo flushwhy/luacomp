@@ -76,6 +76,71 @@ Check (-not ($autoIr -match 'Lsphit')) 'auto IR applies skip decision'
 Check ($autoIr -match 'call void @lr_index') 'auto IR keeps canonical helper'
 Remove-Item Env:\LUACOMP_PROFILE, Env:\LUACOMP_ADVISOR
 
+# Versioned JSON artifact: the offline exporter and compiler share a
+# canonical SHA-256 contract, and the compiler only ranks legal keep/skip choices.
+$python = Get-Command python -ErrorAction SilentlyContinue
+if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
+if ($python) {
+  $ridge = Join-Path $tmp 'guard-outcome-ridge.json'
+  $artifact = Join-Path $tmp 'guard-outcome-model.json'
+  @'
+{
+  "model_type": "ridge_linear",
+  "task": "guard_outcome",
+  "feature_names": ["hits", "falls", "candidate_keep", "candidate_skip"],
+  "weights": [0.0, 0.0, 0.0, 2.0],
+  "bias": 0.0,
+  "labels": ["keep", "skip"],
+  "min_confidence": 0.6
+}
+'@ | Set-Content -Encoding ascii $ridge
+  & $python.Source (Join-Path $root 'tools/advisors/export_artifact.py') $ridge $artifact
+  Check ($LASTEXITCODE -eq 0 -and (Test-Path $artifact)) 'ridge_linear exporter writes a versioned artifact'
+  $artifactData = Get-Content $artifact -Raw | ConvertFrom-Json
+  Check ($artifactData.schema -eq 'luacomp.advisor_model/v1' -and $artifactData.sha256 -match '^[0-9a-f]{64}$') 'artifact carries canonical SHA-256'
+  Check (-not ($artifactData.PSObject.Properties.Name -contains 'source_digest')) 'shared model has no source digest'
+
+  foreach ($mode in @('rank', 'strict')) {
+    $env:LUACOMP_PROFILE = $profile.Replace('\', '/')
+    $env:LUACOMP_ADVISOR_MODEL = $artifact.Replace('\', '/')
+    $env:LUACOMP_ADVISOR = $mode
+    $lines = @(& $luacomp emit-ir $program 2>&1)
+    $modelIr = $lines -join "`n"
+    Check (-not ($modelIr -match 'Lsphit')) "$mode mode accepts confident legal skip"
+    Check ($modelIr -match 'call void @lr_index') "$mode mode retains canonical fallback"
+  }
+  Remove-Item Env:\LUACOMP_PROFILE, Env:\LUACOMP_ADVISOR, Env:\LUACOMP_ADVISOR_MODEL -ErrorAction SilentlyContinue
+
+  # A bad digest warns once and returns to the deterministic profile decision.
+  $artifactData.sha256 = '0' * 64
+  $badArtifact = Join-Path $tmp 'bad-model.json'
+  $artifactData | ConvertTo-Json -Depth 10 | Set-Content -Encoding ascii $badArtifact
+  $env:LUACOMP_PROFILE = $profile.Replace('\', '/')
+  $env:LUACOMP_ADVISOR_MODEL = $badArtifact.Replace('\', '/')
+  $env:LUACOMP_ADVISOR = 'rank'
+  $lines = @(& $luacomp emit-ir $program 2>&1)
+  $badModelOut = $lines -join "`n"
+  Check ($badModelOut -match 'SHA-256 digest mismatch') 'bad artifact digest warns'
+  Check (-not ($badModelOut -match 'Lsphit')) 'bad artifact uses deterministic profile heuristic'
+  Remove-Item Env:\LUACOMP_PROFILE, Env:\LUACOMP_ADVISOR, Env:\LUACOMP_ADVISOR_MODEL -ErrorAction SilentlyContinue
+
+  # A valid but low-confidence model also falls back without gating compilation.
+  $ridgeData = Get-Content $ridge -Raw | ConvertFrom-Json
+  $ridgeData.min_confidence = 0.999999
+  $ridgeData | ConvertTo-Json -Depth 10 | Set-Content -Encoding ascii $ridge
+  & $python.Source (Join-Path $root 'tools/advisors/export_artifact.py') $ridge $artifact
+  $env:LUACOMP_PROFILE = $profile.Replace('\', '/')
+  $env:LUACOMP_ADVISOR_MODEL = $artifact.Replace('\', '/')
+  $env:LUACOMP_ADVISOR = 'rank'
+  $lines = @(& $luacomp emit-ir $program 2>&1)
+  $lowConfidenceOut = $lines -join "`n"
+  Check ($lowConfidenceOut -match 'below min_confidence') 'low-confidence model warns once and falls back'
+  Check (-not ($lowConfidenceOut -match 'Lsphit')) 'low-confidence fallback uses deterministic profile heuristic'
+  Remove-Item Env:\LUACOMP_PROFILE, Env:\LUACOMP_ADVISOR, Env:\LUACOMP_ADVISOR_MODEL -ErrorAction SilentlyContinue
+} else {
+  Write-Host 'skip  JSON advisor artifact integration (Python unavailable)'
+}
+
 # Stale digest warns and restores today's exact emission.
 $stale = Join-Path $tmp 'stale.prof'
 @('luacomp-profile-v1', '00000000000000000000000000000000') + $rows[2..($rows.Count - 1)] |

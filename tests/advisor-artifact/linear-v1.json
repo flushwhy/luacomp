@@ -1,0 +1,20 @@
+{
+  "schema": "luacomp.advisor_model/v1",
+  "task": "layout_packing",
+  "model_type": "linear",
+  "feature_names": [
+    "width",
+    "height"
+  ],
+  "weights": [
+    0.72,
+    0.31
+  ],
+  "bias": -0.25,
+  "min_confidence": 0.55,
+  "labels": [
+    "small",
+    "large"
+  ],
+  "sha256": "c098cdb74ad4be4ce329d718ca35f9d21113f578290e729f086c85ab3d286872"
+}

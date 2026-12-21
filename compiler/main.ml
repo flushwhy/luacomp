@@ -21,7 +21,8 @@ let usage =
   \  Environment: CC=clang  LUACOMP_CC=auto|clang|zig\n\
   \               LUACOMP_SANITIZE=address,undefined\n\
   \               LUACOMP_ASAN=1 / LUACOMP_UBSAN=1 are short forms\n\
-  \               LUACOMP_PROFILE=path / LUACOMP_ADVISOR=auto|conservative\n"
+  \               LUACOMP_PROFILE=path / LUACOMP_ADVISOR=auto|conservative|rank|strict\n\
+  \               LUACOMP_ADVISOR_MODEL=path (rank/strict JSON artifact)\n"
 
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
@@ -153,9 +154,12 @@ let compile_to_ir ~love path =
   in
   let conservative = advisor = "conservative" in
   let skip_probe_lines = Hashtbl.create 16 in
-  if advisor = "auto" then
+  let profile_mode = List.mem advisor [ "auto"; "rank"; "strict" ] in
+  if profile_mode then
     (match requested_profile with
-     | None -> prerr_endline "luacomp: advisor profile not set; using current fast paths"
+     | None ->
+       if advisor = "auto" then prerr_endline "luacomp: advisor profile not set; using current fast paths"
+       else prerr_endline "luacomp: advisor profile not set; using deterministic heuristic"
      | Some profile_file ->
        (match Backend.Profile.read profile_file with
         | Error message ->
@@ -163,9 +167,46 @@ let compile_to_ir ~love path =
         | Ok profile when profile.Backend.Profile.digest <> source_digest ->
           prerr_endline "luacomp: ignoring stale profile: source digest changed"
         | Ok profile ->
-          Hashtbl.iter
-            (fun id () -> Hashtbl.replace skip_probe_lines id ())
-            (Backend.Profile.skip_lines profile)));
+          let deterministic = Backend.Profile.skip_lines profile in
+          let selected =
+            if advisor = "auto" then deterministic
+            else
+              let features = [ "hits"; "falls"; "candidate_keep"; "candidate_skip" ] in
+              let model_path = Sys.getenv_opt "LUACOMP_ADVISOR_MODEL" in
+              let model =
+                match model_path with
+                | None ->
+                  prerr_endline "luacomp: advisor artifact not configured; using deterministic heuristic";
+                  None
+                | Some path -> Advisor_artifact.load_for_compilation ~task:"guard_outcome" ~feature_names:features path
+              in
+              match model with
+              | None -> deterministic
+              | Some model ->
+                let chosen = Hashtbl.create 32 in
+                let warned_confidence = ref false in
+                List.iter (fun (id, entry) ->
+                  let base = [| float_of_int entry.Backend.Profile.hits; float_of_int entry.falls |] in
+                  let keep = { Advisor_artifact.label = "keep"; features = Array.append base [| 1.; 0. |] } in
+                  let legal =
+                    if Backend.Profile.should_skip_entry entry then
+                      [ keep; { Advisor_artifact.label = "skip"; features = Array.append base [| 0.; 1. |] } ]
+                    else [ keep ]
+                  in
+                  let fallback = Hashtbl.mem deterministic id in
+                  match Advisor_artifact.score_candidates model legal with
+                  | result :: _ when result.Advisor_artifact.confidence >= model.Advisor_artifact.min_confidence ->
+                    if result.Advisor_artifact.label = "skip" then Hashtbl.replace chosen id ()
+                  | _ ->
+                    if not !warned_confidence then begin
+                      prerr_endline "luacomp: advisor confidence below min_confidence; using deterministic heuristic";
+                      warned_confidence := true
+                    end;
+                    if fallback then Hashtbl.replace chosen id ())
+                  (Backend.Profile.all_entries profile);
+                chosen
+          in
+          Hashtbl.iter (fun id () -> Hashtbl.replace skip_probe_lines id ()) selected));
   try
     Ui.begin_ "analyze" "resolving names, inferring types";
     let chunks = main :: List.map snd mods in
