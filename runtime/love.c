@@ -758,7 +758,6 @@ NATIVE(canvas_getHeight) { return ret1(NUMI(canvas_arg(a, n, 0, "getHeight")->h)
 NATIVE(canvas_getDimensions) { Surf *s = canvas_arg(a, n, 0, "getDimensions"); return ret2(NUMI(s->w), NUMI(s->h)); }
 
 NATIVE(canvas_release) {
-  static int release_calls;
   const Value *v = arg_at(a, n, 0);
   if (v->tag != T_TABLE) return ret1(bool_v(0));
   Table *t = v->v.t;
@@ -771,12 +770,16 @@ NATIVE(canvas_release) {
     table_setstr(t, str_cstr("_h"), &nil);
     table_setstr(t, str_cstr("_released"), &yes);
   }
-  release_calls++;
-  if (getenv("CANVAS_SELFTEST") && release_calls % 16 == 0) {
-    fprintf(stderr, "canvas releases: %d\n", release_calls);
-    fflush(stderr);
-  }
   return ret1(bool_v(released));
+}
+
+NATIVE(canvas_gc) {
+  const Value *v = arg_at(a, n, 0);
+  if (v->tag != T_TABLE) return 0;
+  const Value *handle = table_getstr(v->v.t, str_cstr("_h"));
+  if (handle->tag == T_INT && handle->v.i >= 0 && handle->v.i < ncanvases)
+    canvas_free_handle((int)handle->v.i);
+  return 0;
 }
 
 static Table *canvas_new(int w, int h) {
@@ -925,6 +928,7 @@ void open_love(void) {
   lib_register(g, "_imgnew", g_imgnew); lib_register(g, "_drawimg", g_drawimg);
   lib_register(g, "_canvasnew", g_canvasnew); lib_register(g, "_setcanvas", g_setcanvas);
   lib_register(g, "_drawcanvas", g_drawcanvas); lib_register(g, "_canvasrelease", canvas_release);
+  lib_register(g, "_canvasgc", canvas_gc);
 
   Table *k = sub_table(love, "keyboard");
   lib_register(k, "isDown", k_isDown); lib_register(k, "isScancodeDown", k_isDown);

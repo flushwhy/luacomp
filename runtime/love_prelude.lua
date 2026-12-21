@@ -70,7 +70,7 @@ function Canvas:release()
   if activeCanvas == self then activeCanvas = nil end
   return released
 end
-Canvas.__gc = g._canvasrelease
+Canvas.__gc = g._canvasgc
 
 function g.newCanvas(w, h)
   return setmetatable(g._canvasnew(w, h), Canvas)
