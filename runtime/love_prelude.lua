@@ -62,8 +62,24 @@ function g.draw(drawable, ...)
   end
 end
 
-function g.newCanvas(w, h) return g._canvasnew(w, h) end
-function g.setCanvas(c) g._setcanvas(c) end
+local Canvas = {}
+Canvas.__index = Canvas
+local activeCanvas
+function Canvas:release()
+  local released = g._canvasrelease(self)
+  if activeCanvas == self then activeCanvas = nil end
+  return released
+end
+Canvas.__gc = g._canvasrelease
+
+function g.newCanvas(w, h)
+  return setmetatable(g._canvasnew(w, h), Canvas)
+end
+function g.setCanvas(c)
+  g._setcanvas(c)
+  activeCanvas = c
+end
+function g.getCanvas() return activeCanvas end
 function g.setScissor() end
 function g.setShader() end
 
@@ -87,6 +103,7 @@ function Source:setPitch(p) au._setpitch(self._h, p); self._pitch = p end
 function Source:getPitch() return self._pitch end
 function Source:setLooping(b) au._setloop(self._h, b); self._loop = b end
 function Source:setPosition(x, y, z) au._setpos(self._h, x, y or 0, z or 0) end
+function Source:getPosition() return au._getpos(self._h) end
 function Source:setRolloff(r) au._setrolloff(self._h, r) end
 function Source:isLooping() return self._loop end
 function Source:isPlaying() return au._state(self._h) == 1 end
@@ -125,6 +142,10 @@ function au.newSource(a, kind)
   if type(a) == "string" then a = love.sound.newSoundData(a) end
   return makeSource(a._h, a._frames, a._rate)
 end
+function au.setPosition(x, y, z) au._setlistener(x, y or 0, z or 0) end
+function au.getPosition() return au._getlistener() end
+au.setListenerPosition = au.setPosition
+au.getListenerPosition = au.getPosition
 function au.play(src) src:play() end
 function au.pause(src) if src then src:pause() end end
 function au.stop(src) if src then src:stop() else au._stopall() end end

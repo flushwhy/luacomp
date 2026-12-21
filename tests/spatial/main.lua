@@ -11,8 +11,12 @@ function love.load()
   for i = 0, 22049 do sd:setSample(i, 0.5) end
   src = love.audio.newSource(sd, "static")
   src:setLooping(true)
-  love.audio.setListenerPosition(0, 0, 0)
+  love.audio.setPosition(0, 0, 0)
+  local lx, ly, lz = love.audio.getPosition()
+  assert(lx == 0 and ly == 0 and lz == 0, "listener position round-trip")
   src:setPosition(0, 0, 0)
+  local sx, sy, sz = src:getPosition()
+  assert(sx == 0 and sy == 0 and sz == 0, "source position round-trip")
   src:setRolloff(1)
   src:play()
 end

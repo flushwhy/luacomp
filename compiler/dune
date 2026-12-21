@@ -22,7 +22,7 @@
 
 (rule
  (targets runtime_src.ml)
- (deps ../runtime/stb_vorbis_impl.h ../runtime/dr_mp3.h ../runtime/love_audio_win.c ../runtime/love_audio_null.c ../runtime/love_audio.c ../runtime/love_audio.h ../runtime/lr.h ../runtime/lr_plugin.h ../runtime/gc.c ../runtime/table.c ../runtime/value.c ../runtime/coroutine.c ../runtime/lib_base.c ../runtime/lib_string.c ../runtime/lib_misc.c ../runtime/love_platform.h ../runtime/love.c ../runtime/love_null.c ../runtime/love_win.c ../runtime/stb_image.h ../runtime/stb_truetype.h ../runtime/font_data.h ../runtime/love_prelude.lua)
+ (deps ../runtime/stb_vorbis_impl.h ../runtime/third_party/minimp3.h ../runtime/love_audio_win.c ../runtime/love_audio_null.c ../runtime/love_audio.c ../runtime/love_audio.h ../runtime/lr.h ../runtime/lr_plugin.h ../runtime/gc.c ../runtime/table.c ../runtime/value.c ../runtime/coroutine.c ../runtime/lib_base.c ../runtime/lib_string.c ../runtime/lib_misc.c ../runtime/love_platform.h ../runtime/love.c ../runtime/love_null.c ../runtime/love_win.c ../runtime/stb_image.h ../runtime/stb_truetype.h ../runtime/font_data.h ../runtime/love_prelude.lua)
  (action
   (with-stdout-to
    runtime_src.ml
@@ -91,8 +91,8 @@
     (echo "(\"stb_vorbis_impl.h\", {rt|")
     (cat ../runtime/stb_vorbis_impl.h)
     (echo "|rt});\n")
-    (echo "(\"dr_mp3.h\", {rt|")
-    (cat ../runtime/dr_mp3.h)
+    (echo "(\"minimp3.h\", {rt|")
+    (cat ../runtime/third_party/minimp3.h)
     (echo "|rt});\n")
     (echo "]\n")
     (echo "let prelude = {rt|")

@@ -1,12 +1,15 @@
-/* love.audio: decoders (WAV, OGG), a software mixer, and the Lua-facing natives. */
+/* love.audio: WAV/OGG/MP3 decoding, a software mixer, and Lua-facing natives. */
 #include "lr.h"
 #include "lr_plugin.h"
 #include <ctype.h>
 #include "love_audio.h"
 #define STB_VORBIS_NO_PUSHDATA_API
 #include "stb_vorbis_impl.h"
-#define DR_MP3_IMPLEMENTATION
-#include "dr_mp3.h"
+/* stb_vorbis and minimp3 both use a file-local get_bits helper. */
+#define get_bits minimp3_get_bits
+#define MINIMP3_IMPLEMENTATION
+#include "minimp3.h"
+#undef get_bits
 
 typedef struct Source {
   Sound *snd;
@@ -95,22 +98,83 @@ static Sound *decode_ogg(const char *path) {
 }
 
 static Sound *decode_mp3(const unsigned char *data, size_t len) {
-  drmp3_config cfg;
-  drmp3_uint64 frames;
-  float *pcm = drmp3_open_memory_and_read_pcm_frames_f32(data, len, &cfg, &frames, NULL);
-  if (!pcm) return NULL;
-  int16_t *out = to_stereo16(pcm, (int)frames, (int)cfg.channels);
-  drmp3_free(pcm, NULL);
-  return sound_from_pcm(out, (int)frames, (int)cfg.sampleRate);
+  if (!data || len < 4 || len > INT_MAX) return NULL;
+
+  size_t offset = 0;
+  /* Skip an optional ID3v2 tag (its four-byte size is synchsafe). */
+  if (len >= 10 && memcmp(data, "ID3", 3) == 0) {
+    size_t tag_size = ((size_t)(data[6] & 0x7f) << 21) |
+                      ((size_t)(data[7] & 0x7f) << 14) |
+                      ((size_t)(data[8] & 0x7f) << 7) |
+                      (size_t)(data[9] & 0x7f);
+    offset = 10 + tag_size + ((data[5] & 0x10) ? 10 : 0);
+    if (offset > len) return NULL;
+  }
+
+  mp3dec_t decoder;
+  mp3dec_init(&decoder);
+  mp3d_sample_t frame[MINIMP3_MAX_SAMPLES_PER_FRAME];
+  int16_t *pcm = NULL;
+  size_t frames = 0, capacity = 0;
+  int rate = 0, channels = 0;
+
+  while (offset + 4 <= len) {
+    mp3dec_frame_info_t info = {0};
+    int samples = mp3dec_decode_frame(&decoder, data + offset,
+                                      (int)(len - offset), frame, &info);
+    if (info.frame_bytes > 0) {
+      if (samples > 0) {
+        if (info.channels < 1 || info.channels > 2 || info.hz <= 0 ||
+            (rate && (rate != info.hz || channels != info.channels)) ||
+            (size_t)samples > (size_t)INT_MAX - frames) {
+          free(pcm);
+          return NULL;
+        }
+        rate = info.hz;
+        channels = info.channels;
+        size_t needed = frames + (size_t)samples;
+        if (needed > capacity) {
+          size_t next = capacity ? capacity : 1152;
+          while (next < needed) {
+            if (next > SIZE_MAX / 2) { free(pcm); return NULL; }
+            next *= 2;
+          }
+          if (next > SIZE_MAX / (2 * sizeof(int16_t))) { free(pcm); return NULL; }
+          int16_t *grown = realloc(pcm, next * 2 * sizeof(int16_t));
+          if (!grown) { free(pcm); return NULL; }
+          pcm = grown;
+          capacity = next;
+        }
+        for (int i = 0; i < samples; i++) {
+          int16_t left = frame[i * channels];
+          int16_t right = channels > 1 ? frame[i * channels + 1] : left;
+          pcm[2 * (frames + (size_t)i)] = left;
+          pcm[2 * (frames + (size_t)i) + 1] = right;
+        }
+        frames = needed;
+      }
+      offset += (size_t)info.frame_bytes;
+    } else {
+      /* Scan past ID3 padding, junk, and corrupt bytes without stalling. */
+      offset++;
+    }
+  }
+
+  if (!frames || !pcm || !rate) { free(pcm); return NULL; }
+  return sound_from_pcm(pcm, (int)frames, rate);
 }
 
 static Sound *load_file(const char *path) {
   FILE *fp = fopen(path, "rb");
   if (!fp) return NULL;
-  fseek(fp, 0, SEEK_END);
+  if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NULL; }
   long len = ftell(fp);
-  fseek(fp, 0, SEEK_SET);
+  if (len <= 0 || (unsigned long)len > SIZE_MAX - 1 || fseek(fp, 0, SEEK_SET) != 0) {
+    fclose(fp);
+    return NULL;
+  }
   unsigned char *buf = malloc((size_t)len + 1);
+  if (!buf) { fclose(fp); return NULL; }
   size_t got = fread(buf, 1, (size_t)len, fp);
   fclose(fp);
   Sound *s = NULL;
@@ -196,7 +260,9 @@ NATIVE(au_sdset) {
   double v = lr_checknum(a, n, 2, "setSample");
   if (i < 0 || i >= s->frames) lr_error("Attempt to set out-of-range sample!");
   v = v > 1 ? 1 : v < -1 ? -1 : v;
+  audio_lock();
   s->pcm[2 * i] = s->pcm[2 * i + 1] = (int16_t)(v * 32767);
+  audio_unlock();
   return 0;
 }
 
@@ -214,20 +280,45 @@ NATIVE(au_srcnew) {
 
 NATIVE(au_setpos) {
   Source *s = src_arg(a, n);
-  s->x = (float)lr_checknum(a, n, 1, "setPosition");
-  s->y = (float)lr_checknum(a, n, 2, "setPosition");
-  s->z = (float)lr_checknum(a, n, 3, "setPosition");
-  s->positional = 1;
+  float x = (float)lr_checknum(a, n, 1, "setPosition");
+  float y = (float)lr_checknum(a, n, 2, "setPosition");
+  float z = (float)lr_checknum(a, n, 3, "setPosition");
+  audio_lock();
+  s->x = x; s->y = y; s->z = z; s->positional = 1;
+  audio_unlock();
   return 0;
 }
 
-NATIVE(au_setrolloff) { Source *s = src_arg(a, n); s->rolloff = (float)lr_checknum(a, n, 1, "setRolloff"); return 0; }
+NATIVE(au_getpos) {
+  Source *s = src_arg(a, n);
+  audio_lock();
+  lr_R[0] = NUMF(s->x); lr_R[1] = NUMF(s->y); lr_R[2] = NUMF(s->z);
+  audio_unlock();
+  return 3;
+}
+
+NATIVE(au_setrolloff) {
+  Source *s = src_arg(a, n);
+  float rolloff = (float)lr_checknum(a, n, 1, "setRolloff");
+  audio_lock(); s->rolloff = rolloff < 0 ? 0 : rolloff; audio_unlock();
+  return 0;
+}
 
 NATIVE(au_listener) {
-  listener_x = (float)lr_checknum(a, n, 0, "setListenerPosition");
-  listener_y = (float)lr_checknum(a, n, 1, "setListenerPosition");
-  listener_z = (float)lr_checknum(a, n, 2, "setListenerPosition");
+  float x = (float)lr_checknum(a, n, 0, "setPosition");
+  float y = (float)lr_checknum(a, n, 1, "setPosition");
+  float z = (float)lr_checknum(a, n, 2, "setPosition");
+  audio_lock();
+  listener_x = x; listener_y = y; listener_z = z;
+  audio_unlock();
   return 0;
+}
+
+NATIVE(au_getlistener) {
+  audio_lock();
+  lr_R[0] = NUMF(listener_x); lr_R[1] = NUMF(listener_y); lr_R[2] = NUMF(listener_z);
+  audio_unlock();
+  return 3;
 }
 
 NATIVE(au_play) {
@@ -242,12 +333,12 @@ NATIVE(au_play) {
 
 NATIVE(au_pause) { Source *s = src_arg(a, n); audio_lock(); if (s->state == S_PLAYING) s->state = S_PAUSED; audio_unlock(); return 0; }
 NATIVE(au_stop) { Source *s = src_arg(a, n); audio_lock(); s->state = S_STOPPED; s->pos = 0; audio_unlock(); return 0; }
-NATIVE(au_setvol) { src_arg(a, n)->vol = (float)lr_checknum(a, n, 1, "setVolume"); return 0; }
-NATIVE(au_setpitch) { src_arg(a, n)->pitch = (float)lr_checknum(a, n, 1, "setPitch"); return 0; }
-NATIVE(au_setloop) { src_arg(a, n)->loop = truthy_v(arg_at(a, n, 1)); return 0; }
-NATIVE(au_state) { return ret1(NUMI(src_arg(a, n)->state)); }
-NATIVE(au_tell) { Source *s = src_arg(a, n); return ret1(flt_v(s->pos / s->snd->rate)); }
-NATIVE(au_seek) { Source *s = src_arg(a, n); s->pos = lr_checknum(a, n, 1, "seek") * s->snd->rate; return 0; }
+NATIVE(au_setvol) { Source *s = src_arg(a, n); float v = (float)lr_checknum(a, n, 1, "setVolume"); audio_lock(); s->vol = v; audio_unlock(); return 0; }
+NATIVE(au_setpitch) { Source *s = src_arg(a, n); float v = (float)lr_checknum(a, n, 1, "setPitch"); audio_lock(); s->pitch = v; audio_unlock(); return 0; }
+NATIVE(au_setloop) { Source *s = src_arg(a, n); int v = truthy_v(arg_at(a, n, 1)); audio_lock(); s->loop = v; audio_unlock(); return 0; }
+NATIVE(au_state) { Source *s = src_arg(a, n); audio_lock(); int state = s->state; audio_unlock(); return ret1(NUMI(state)); }
+NATIVE(au_tell) { Source *s = src_arg(a, n); audio_lock(); double p = s->pos / s->snd->rate; audio_unlock(); return ret1(flt_v(p)); }
+NATIVE(au_seek) { Source *s = src_arg(a, n); double p = lr_checknum(a, n, 1, "seek") * s->snd->rate; audio_lock(); s->pos = p; audio_unlock(); return 0; }
 NATIVE(au_stopall) {
   audio_lock();
   for (int i = 0; i < nactive; i++) { active[i]->state = S_STOPPED; active[i]->pos = 0; }
@@ -255,8 +346,8 @@ NATIVE(au_stopall) {
   audio_unlock();
   return 0;
 }
-NATIVE(au_master) { master = (float)lr_checknum(a, n, 0, "setVolume"); return 0; }
-NATIVE(au_getmaster) { return ret1(flt_v(master)); }
+NATIVE(au_master) { float v = (float)lr_checknum(a, n, 0, "setVolume"); audio_lock(); master = v; audio_unlock(); return 0; }
+NATIVE(au_getmaster) { audio_lock(); float v = master; audio_unlock(); return ret1(flt_v(v)); }
 
 void open_love_audio(Table *love) {
   Table *t = table_new(0, 24);
@@ -270,8 +361,9 @@ void open_love_audio(Table *love) {
   lib_register(t, "_setloop", au_setloop); lib_register(t, "_state", au_state);
   lib_register(t, "_tell", au_tell); lib_register(t, "_seek", au_seek);
   lib_register(t, "_stopall", au_stopall);
-  lib_register(t, "_setpos", au_setpos);
+  lib_register(t, "_setpos", au_setpos); lib_register(t, "_getpos", au_getpos);
   lib_register(t, "_setrolloff", au_setrolloff);
+  lib_register(t, "_setlistener", au_listener); lib_register(t, "_getlistener", au_getlistener);
   lib_register(t, "setListenerPosition", au_listener);
   lib_register(t, "setVolume", au_master); lib_register(t, "getVolume", au_getmaster);
 }

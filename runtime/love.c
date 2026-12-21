@@ -65,12 +65,21 @@ static inline void blend_px(int x, int y, int r, int g, int b, int a) {
   uint32_t d = *p;
   int dr = (d >> 16) & 255, dg = (d >> 8) & 255, db = d & 255;
   int da = (d >> 24) & 255;
-  dr = blend_channel(dr, r, a);
-  dg = blend_channel(dg, g, a);
-  db = blend_channel(db, b, a);
-  /* Retain alpha in the top byte (source-over), so an offscreen canvas can
-     later be drawn as an RGBA source. */
   int outa = a + da * (255 - a) / 255;
+  if (blend_mode == BLEND_ALPHA) {
+    /* Store straight RGBA. This matters when a translucent canvas is later
+       sampled: premultiplied RGB would be multiplied by alpha a second time. */
+    if (outa) {
+      double keep = da * (255 - a) / 255.0;
+      dr = clamp255((int)((r * a + dr * keep) / outa + 0.5));
+      dg = clamp255((int)((g * a + dg * keep) / outa + 0.5));
+      db = clamp255((int)((b * a + db * keep) / outa + 0.5));
+    } else dr = dg = db = 0;
+  } else {
+    dr = blend_channel(dr, r, a);
+    dg = blend_channel(dg, g, a);
+    db = blend_channel(db, b, a);
+  }
   *p = (uint32_t)((outa << 24) | (dr << 16) | (dg << 8) | db);
 }
 
@@ -290,7 +299,7 @@ static void draw_text(Font *f, const char *s, Mat T) {
 
 /* ---------- images ---------- */
 
-typedef struct { unsigned char *rgba; int w, h; } Img;
+typedef struct { unsigned char *rgba; int w, h, packed; } Img;
 
 static void draw_image(Img *im, double qx, double qy, double qw, double qh, Mat T) {
   Mat full = mat_mul(M, T);
@@ -319,9 +328,16 @@ static void draw_image(Img *im, double qx, double qy, double qw, double qh, Mat 
       if (u < 0 || v < 0 || u >= qw || v >= qh) continue;
       int sx = (int)(qx + u), sy = (int)(qy + v);
       if (sx < 0 || sy < 0 || sx >= im->w || sy >= im->h) continue;
-      const unsigned char *s = &im->rgba[(sy * im->w + sx) * 4];
-      int a = s[3] * ca / 255;
-      if (a) blend_px(x, y, s[0] * cr / 255, s[1] * cg / 255, s[2] * cb / 255, a);
+      int sr, sg, sb, sa;
+      if (im->packed) {
+        uint32_t p = ((const uint32_t *)im->rgba)[sy * im->w + sx];
+        sr = (p >> 16) & 255; sg = (p >> 8) & 255; sb = p & 255; sa = p >> 24;
+      } else {
+        const unsigned char *s = &im->rgba[(sy * im->w + sx) * 4];
+        sr = s[0]; sg = s[1]; sb = s[2]; sa = s[3];
+      }
+      int a = sa * ca / 255;
+      if (a) blend_px(x, y, sr * cr / 255, sg * cg / 255, sb * cb / 255, a);
     }
   }
 }
@@ -639,7 +655,7 @@ NATIVE(g_imgnew) {
   unsigned char *px = stbi_load(lr_checkstr(a, n, 0, "newImage")->data, &w, &h, &comp, 4);
   if (!px) return ret1(nil_v());
   Img *im = malloc(sizeof *im);
-  im->rgba = px; im->w = w; im->h = h;
+  im->rgba = px; im->w = w; im->h = h; im->packed = 0;
   lr_R[0] = int_v((int64_t)(intptr_t)im); lr_R[1] = int_v(w); lr_R[2] = int_v(h);
   return 3;
 }
@@ -670,13 +686,36 @@ static Surf *cur_canvas;
 static uint32_t *screen_px;
 static int screen_w, screen_h;
 
-static Surf *canvas_arg(Value *a, int32_t n, int i, const char *fn) {
+static int canvas_handle(Value *a, int32_t n, int i, const char *fn) {
   Table *t = lr_checktable(a, n, i, fn);
   const Value *h = table_getstr(t, str_cstr("_h"));
-  if (h->tag != T_INT || h->v.i < 0 || h->v.i >= ncanvases)
+  if (h->tag != T_INT || h->v.i < 0 || h->v.i >= ncanvases) {
+    const Value *released = table_getstr(t, str_cstr("_released"));
+    if (truthy_v(released)) lr_error("attempt to use a released canvas");
     lr_error("bad argument #%d to '%s' (canvas expected)", i + 1, fn);
-  if (!canvases[h->v.i]) lr_error("attempt to use a released canvas");
-  return canvases[h->v.i];
+  }
+  return (int)h->v.i;
+}
+
+static Surf *canvas_arg(Value *a, int32_t n, int i, const char *fn) {
+  int h = canvas_handle(a, n, i, fn);
+  if (!canvases[h]) lr_error("attempt to use a released canvas");
+  return canvases[h];
+}
+
+static int canvas_free_handle(int h) {
+  Surf *s = (h >= 0 && h < ncanvases) ? canvases[h] : NULL;
+  if (!s) return 0;
+  if (cur_canvas == s) {
+    fb = screen_px;
+    W = screen_w;
+    H = screen_h;
+    cur_canvas = NULL;
+  }
+  free(s->px);
+  free(s);
+  canvases[h] = NULL;
+  return 1;
 }
 
 NATIVE(g_setcanvas) {
@@ -686,6 +725,7 @@ NATIVE(g_setcanvas) {
     return 0;
   }
   Surf *s = canvas_arg(a, n, 0, "setCanvas");
+  if (cur_canvas == s) return 0;
   if (!cur_canvas) { screen_px = fb; screen_w = W; screen_h = H; }
   fb = s->px; W = s->w; H = s->h; cur_canvas = s;
   return 0;
@@ -695,7 +735,8 @@ NATIVE(g_drawcanvas) {
   int64_t h = lr_checkint(a, n, 0, "draw");
   if (h < 0 || h >= ncanvases || !canvases[h]) lr_error("bad argument #1 to 'draw' (canvas expected)");
   Surf *s = canvases[h];
-  Img im = { (unsigned char *)s->px, s->w, s->h };
+  if (s == cur_canvas) lr_error("cannot draw a canvas onto itself");
+  Img im = { (unsigned char *)s->px, s->w, s->h, 1 };
   draw_with(&im, a, n);
   return 0;
 }
@@ -714,31 +755,43 @@ NATIVE(canvas_getPixel) {
 
 NATIVE(canvas_getWidth) { return ret1(NUMI(canvas_arg(a, n, 0, "getWidth")->w)); }
 NATIVE(canvas_getHeight) { return ret1(NUMI(canvas_arg(a, n, 0, "getHeight")->h)); }
+NATIVE(canvas_getDimensions) { Surf *s = canvas_arg(a, n, 0, "getDimensions"); return ret2(NUMI(s->w), NUMI(s->h)); }
 
 NATIVE(canvas_release) {
-  Table *t = lr_checktable(a, n, 0, "release");
-  const Value *h = table_getstr(t, str_cstr("_h"));
-  if (h->tag != T_INT || h->v.i < 0 || h->v.i >= ncanvases || !canvases[h->v.i])
-    lr_error("attempt to release a released canvas");
-  free(canvases[h->v.i]->px);
-  free(canvases[h->v.i]);
-  canvases[h->v.i] = NULL;
-  return ret1(bool_v(1));
+  const Value *v = arg_at(a, n, 0);
+  if (v->tag != T_TABLE) return ret1(bool_v(0));
+  Table *t = v->v.t;
+  const Value *handle = table_getstr(t, str_cstr("_h"));
+  if (handle->tag != T_INT || handle->v.i < 0 || handle->v.i >= ncanvases)
+    return ret1(bool_v(0));
+  int released = canvas_free_handle((int)handle->v.i);
+  if (released) {
+    Value nil = nil_v(), yes = bool_v(1);
+    table_setstr(t, str_cstr("_h"), &nil);
+    table_setstr(t, str_cstr("_released"), &yes);
+  }
+  return ret1(bool_v(released));
 }
 
 static Table *canvas_new(int w, int h) {
-  if (ncanvases == 256) lr_error("too many canvases");
-  if (w <= 0 || h <= 0) lr_error("bad canvas dimensions");
+  if (w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / (size_t)h / sizeof(uint32_t))
+    lr_error("bad canvas dimensions");
+  int handle = 0;
+  while (handle < ncanvases && canvases[handle]) handle++;
+  if (handle == 256) lr_error("too many canvases");
   Surf *s = calloc(1, sizeof *s);
+  if (!s) lr_error("could not allocate canvas");
   s->w = w; s->h = h;
-  s->px = calloc((size_t)w * (size_t)h, 4);
-  canvases[ncanvases] = s;
+  s->px = calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+  if (!s->px) { free(s); lr_error("could not allocate canvas pixels"); }
+  canvases[handle] = s;
+  if (handle == ncanvases) ncanvases++;
   Table *t = table_new(0, 8);
   lib_register(t, "getPixel", canvas_getPixel);
   lib_register(t, "getWidth", canvas_getWidth);
   lib_register(t, "getHeight", canvas_getHeight);
-  lib_register(t, "release", canvas_release);
-  Value v = int_v(ncanvases++);
+  lib_register(t, "getDimensions", canvas_getDimensions);
+  Value v = int_v(handle);
   table_setstr(t, str_cstr("_h"), &v);
   Value yes = bool_v(1);
   table_setstr(t, str_cstr("_iscanvas"), &yes);
@@ -749,8 +802,9 @@ static Table *canvas_new(int w, int h) {
 }
 
 NATIVE(g_canvasnew) {
-  int w = (int)lr_checkint(a, n, 0, "newCanvas"), h = (int)lr_checkint(a, n, 1, "newCanvas");
-  return ret1(tab_v(canvas_new(w, h)));
+  int64_t w = lr_checkint(a, n, 0, "newCanvas"), h = lr_checkint(a, n, 1, "newCanvas");
+  if (w > INT_MAX || h > INT_MAX) lr_error("bad canvas dimensions");
+  return ret1(tab_v(canvas_new((int)w, (int)h)));
 }
 
 /* ---------- keyboard, mouse, timer, window, misc ---------- */
@@ -864,7 +918,7 @@ void open_love(void) {
   lib_register(g, "_fontlineheight", g_fontlineheight); lib_register(g, "_fontascent", g_fontascent);
   lib_register(g, "_imgnew", g_imgnew); lib_register(g, "_drawimg", g_drawimg);
   lib_register(g, "_canvasnew", g_canvasnew); lib_register(g, "_setcanvas", g_setcanvas);
-  lib_register(g, "_drawcanvas", g_drawcanvas);
+  lib_register(g, "_drawcanvas", g_drawcanvas); lib_register(g, "_canvasrelease", canvas_release);
 
   Table *k = sub_table(love, "keyboard");
   lib_register(k, "isDown", k_isDown); lib_register(k, "isScancodeDown", k_isDown);
