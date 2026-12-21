@@ -4,6 +4,17 @@
 LUACOMP=${LUACOMP:-./luacomp}
 pass=0; fail=0
 tmp=$(mktemp -d)
+if command -v python3 >/dev/null 2>&1; then
+  if python3 -m unittest discover -s tests/advisor-artifact -v; then
+    echo "ok    advisor artifact exporter"
+    pass=$((pass+1))
+  else
+    echo "FAIL  advisor artifact exporter"
+    fail=$((fail+1))
+  fi
+else
+  echo "skip  advisor artifact exporter (Python 3 unavailable)"
+fi
 for f in tests/programs/*.lua tests/programs51/*.lua; do
   flags=""
   case "$f" in tests/programs51/*) flags="--lua 5.1";; esac
