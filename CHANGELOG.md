@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/flushwhy/luacomp/compare/v0.2.2...v0.3.0) (2026-12-21)
+
+
+### Features
+
+* add full Zig releases and compiler doctor ([#29](https://github.com/flushwhy/luacomp/issues/29)) ([84401d2](https://github.com/flushwhy/luacomp/commit/84401d20f016b31c9b0bf5e3c4c58a8cb8ee3e3c))
+* add layout packing ridge sweep harness ([829bbf1](https://github.com/flushwhy/luacomp/commit/829bbf1e1ec6a501a7b25d7c810b8c9e567b11aa))
+* add powderline example and CI selftest ([#31](https://github.com/flushwhy/luacomp/issues/31)) ([5fd9005](https://github.com/flushwhy/luacomp/commit/5fd9005b6612393e5513649e432c90e2a210a0a9))
+* add versioned advisor model artifacts ([#33](https://github.com/flushwhy/luacomp/issues/33)) ([97097e4](https://github.com/flushwhy/luacomp/commit/97097e4af79184bbde856ca89cea7c0140dbd581))
+* complete LÖVE canvas and spatial audio ([#32](https://github.com/flushwhy/luacomp/issues/32)) ([1fd9d79](https://github.com/flushwhy/luacomp/commit/1fd9d79e8518654b1017f0d94db22b14ce51fb66))
+* split core and LÖVE runtime packs ([#35](https://github.com/flushwhy/luacomp/issues/35)) ([168141f](https://github.com/flushwhy/luacomp/commit/168141f5bd74cc1f6b7c869c11331106c862e977))
+* toolchain selection for zig cc (--cc, LUACOMP_CC) with bundled fallback ([#25](https://github.com/flushwhy/luacomp/issues/25)) ([3d38111](https://github.com/flushwhy/luacomp/commit/3d3811104ba499838ed355f4b9974bb6070e575d))
+
+
+### Bug Fixes
+
+* point Homebrew job to flushwhy/homebrew-tap and fix BSD-3-Clause license ([4b879d1](https://github.com/flushwhy/luacomp/commit/4b879d1fb595856f379ec52363eba6f68309b239))
+
 ## [0.2.2](https://github.com/flushwhy/luacomp/compare/v0.2.1...v0.2.2) (2026-12-19)
 
 
