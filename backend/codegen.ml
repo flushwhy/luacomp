@@ -249,14 +249,14 @@ let gen_function module_state (f : func) =
         linkage (variant_symbol f.fid Generic) (Buffer.contents fn_state.allocas) (Buffer.contents fn_state.body)
     end
 
-let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info) (infer : Infer.info) (typed_infer : Infer.info) ~(love : bool) ~(files : string array) ~profile_path ~source_digest ~advisor_conservative ~skip_probe_lines : string =
+let compile (chunk : func) (modules : (string * func) list) (info : Resolve.info) (infer : Infer.info) (typed_infer : Infer.info) ~(love : bool) ~(files : string array) ~profile_path ~source_digest ~advisor_conservative ~field_probe ~skip_probe_lines : string =
   let module_state =
     { consts = Buffer.create 1024; funcs = Buffer.create 4096; queue = Queue.create ();
       info; infer; typed_infer; keys = Hashtbl.create 64; fconsts = Hashtbl.create 16;
       emitted = Hashtbl.create 32; symbol_owner = Hashtbl.create 32;
       fast_names = Hashtbl.create 16; value_calls = Hashtbl.create 16; bakes = Hashtbl.create 16;
       modules; love; files; sites = Hashtbl.create 64;
-      profile_path; source_digest; advisor_conservative; skip_probe_lines;
+      profile_path; source_digest; advisor_conservative; field_probe; skip_probe_lines;
       nkey = ref 0; nbake = ref 0 }
   in
   let prepared = Hashtbl.create 16 in

@@ -25,6 +25,7 @@ type modstate = {
   profile_path : string;
   source_digest : string;
   advisor_conservative : bool;
+  field_probe : string;
   skip_probe_lines : (int, unit) Hashtbl.t;
   nkey : int ref;
   nbake : int ref;
@@ -114,7 +115,12 @@ let profile_event fn_state line outcome =
     ins fn_state "call void @lr_profile_event(i64 %d, i32 %d)" line outcome
 
 let skip_string_probe module_state line =
-  module_state.advisor_conservative || Hashtbl.mem module_state.skip_probe_lines line
+  match module_state.field_probe with
+  | "on" -> false
+  | "off" -> true
+  | _ ->
+    (* profile (default): exact current behavior *)
+    module_state.advisor_conservative || Hashtbl.mem module_state.skip_probe_lines line
 
 (* ---- stack slots ---- *)
 

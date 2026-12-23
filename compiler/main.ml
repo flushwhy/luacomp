@@ -9,9 +9,9 @@ let usage =
    usage:\n\
   \  luacomp build <main.lua> [-o out] [-O0|-O1|-O2|-O3] [--lua 5.1|5.4] [--love|--no-love] [--runtime auto|core|love]\n\
   \                           [--gui] [--target triple] [--cc auto|clang|zig]\n\
-  \                           [--keep-ir] [--no-infer]\n\
+  \                           [--field-probe profile|on|off] [--keep-ir] [--no-infer]\n\
   \                           [--plugin file]... [--plain] [--verbose]\n\
-  \  luacomp emit-ir <main.lua> [--lua 5.1|5.4]\n\
+  \  luacomp emit-ir <main.lua> [--lua 5.1|5.4] [--field-probe profile|on|off]\n\
   \  luacomp plugin-stubs [--plugin file.c]... [-o dir]\n\
   \                        write LuaLS stub files for C plugins\n\
   \  luacomp doctor        check the toolchain and show the cache\n\
@@ -22,7 +22,8 @@ let usage =
   \               LUACOMP_SANITIZE=address,undefined\n\
   \               LUACOMP_ASAN=1 / LUACOMP_UBSAN=1 are short forms\n\
   \               LUACOMP_PROFILE=path / LUACOMP_ADVISOR=auto|conservative|rank|strict\n\
-  \               LUACOMP_ADVISOR_MODEL=path (rank/strict JSON artifact)\n"
+  \               LUACOMP_ADVISOR_MODEL=path (rank/strict JSON artifact)\n\
+  \               LUACOMP_FIELD_PROBE=profile|on|off\n"
 
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
@@ -215,7 +216,7 @@ let analysis_summary (info : Infer.info) =
   in
   Printf.sprintf "%d numeric locals, %d numeric functions" typed fns
 
-let compile_to_ir ~love path =
+let compile_to_ir ~love ~field_probe path =
   Ui.begin_ "parse" path;
   total_lines := 0;
   let main, mods, files, source_digest, _uses_love = load_program ~love path in
@@ -294,7 +295,7 @@ let compile_to_ir ~love path =
     let ir =
       Backend.Codegen.compile main mods info infer typed_infer ~love ~files
         ~profile_path ~source_digest ~advisor_conservative:conservative
-        ~skip_probe_lines
+        ~field_probe ~skip_probe_lines
     in
     let advice =
       if conservative then "conservative advisor"
@@ -302,7 +303,7 @@ let compile_to_ir ~love path =
       then Printf.sprintf "%d advisor decisions" (Hashtbl.length skip_probe_lines)
       else "default fast paths"
     in
-    Ui.finish ~detail:(Printf.sprintf "%s of LLVM IR, %s" (Ui.fmt_size (String.length ir)) advice) ();
+    Ui.finish ~detail:(Printf.sprintf "%s of LLVM IR, field_probe=%s, %s" (Ui.fmt_size (String.length ir)) field_probe advice) ();
     ir
   with
   | Resolve.Error (message, line) -> die_at path line message
@@ -348,11 +349,13 @@ let build args =
   let file = ref None and out = ref None and opt = ref "-O2" and keep = ref false
   and target = ref None and love_flag = ref None and runtime_flag = ref None
   and lua_set = ref false and gui = ref false
-  and plain = ref false and verbose = ref false and plugins = ref [] and cc_choice = ref None in
+  and plain = ref false and verbose = ref false and plugins = ref [] and cc_choice = ref None
+  and field_probe = ref (Build.field_probe_mode ()) in
   let rec parse = function
     | "-o" :: output_path :: rest -> out := Some output_path; parse rest
     | "--target" :: target_value :: rest -> target := Some target_value; parse rest
     | "--cc" :: choice :: rest -> cc_choice := Some choice; parse rest
+    | "--field-probe" :: mode :: rest -> field_probe := Build.normalize_field_probe mode; parse rest
     | "--lua" :: dialect :: rest -> Lexer.lua51 := (dialect = "5.1"); lua_set := true; parse rest
     | "--love" :: rest -> love_flag := Some true; parse rest
     | "--no-love" :: rest -> love_flag := Some false; parse rest
@@ -462,14 +465,15 @@ let build args =
         @ (if love then [ "LÖVE runtime" ] else [])
         @ [ (if target = "" then "native" else target); !opt ]));
   (* Generate IR first, then hand it to the native build and cache. *)
-  let ir = compile_to_ir ~love file in
+  let field_probe = !field_probe in
+  let ir = compile_to_ir ~love ~field_probe file in
   let cfg =
     { Build.cc; opt = !opt; target; zig = using_zig; zig_target = zig; win;
       mingw = win && (contains target "mingw" || (match zig with Some z -> contains z "windows" | None -> false));
       love;
       lua51 = !Lexer.lua51; gui = !gui; verbose = !verbose;
       sanitize = Build.sanitizers (); profile = Build.training_profile ();
-      advisor = Build.advisor_mode (); plugins = !plugins }
+      advisor = Build.advisor_mode (); field_probe; plugins = !plugins }
   in
   (match Build.native_build cfg ~ir ~out ~keep:!keep with
    | Ok () ->
@@ -505,8 +509,15 @@ let plugin_stubs args =
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | "emit-ir" :: file :: rest ->
-    Lexer.lua51 := List.mem "5.1" rest;
-    print_string (compile_to_ir ~love:false file)
+    let field_probe = ref (Build.field_probe_mode ()) in
+    let rec p = function
+      | "--lua" :: d :: r -> Lexer.lua51 := (d = "5.1"); p r
+      | "--field-probe" :: m :: r -> field_probe := Build.normalize_field_probe m; p r
+      | [] -> ()
+      | _ -> prerr_string usage; exit 2
+    in
+    p rest;
+    print_string (compile_to_ir ~love:false ~field_probe:!field_probe file)
   | "build" :: rest -> build rest
   | "plugin-stubs" :: rest -> plugin_stubs rest
   | [ "doctor" ] ->

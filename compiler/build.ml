@@ -15,6 +15,7 @@ type cfg = {
   sanitize : string list;
   profile : bool;
   advisor : string;
+  field_probe : string;
   plugins : string list;
 }
 
@@ -59,6 +60,34 @@ let advisor_mode () =
     in
     advisor_cache := Some mode;
     mode
+
+let field_probe_cache = ref None
+
+let normalize_field_probe value =
+  match String.lowercase_ascii (String.trim value) with
+  | "profile" -> "profile"
+  | "on" -> "on"
+  | "off" -> "off"
+  | other ->
+    prerr_endline ("luacomp: unknown LUACOMP_FIELD_PROBE value: " ^ other ^ "; using profile");
+    "profile"
+
+let field_probe_mode () =
+  match !field_probe_cache with
+  | Some mode -> mode
+  | None ->
+    let mode =
+      match Sys.getenv_opt "LUACOMP_FIELD_PROBE" with
+      | Some value -> normalize_field_probe value
+      | None -> "profile"
+    in
+    field_probe_cache := Some mode;
+    mode
+
+let set_field_probe_mode value =
+  let mode = normalize_field_probe value in
+  field_probe_cache := Some mode;
+  mode
 
 let training_profile () =
   profile_requested () <> None && advisor_mode () = "off"
@@ -226,6 +255,7 @@ let exe_cache_key cfg ~ir ~version ~runtime_digest =
       string_of_bool cfg.gui;
       string_of_bool cfg.profile;
       cfg.advisor;
+      cfg.field_probe;
       plugin_key;
       lld_version ();
       runtime_digest;

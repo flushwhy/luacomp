@@ -1,0 +1,218 @@
+name: Research Release
+
+on:
+  push:
+    tags: ["research-v*"]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Existing research release tag to rebuild (for example research-v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate research tag
+        id: release
+        env:
+          RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^research-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid research release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          git fetch --force --no-tags origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$commit" != "$GITHUB_SHA" ]]; then
+            echo "Tag does not resolve to the pushed event commit." >&2
+            exit 1
+          fi
+          version="${RELEASE_TAG#research-v}"
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "commit=$commit"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+  native:
+    name: Native ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: validate-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - platform: macos
+            arch: arm64
+            runner: macos-latest
+          - platform: windows
+            arch: amd64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-release.outputs.commit }}
+      - name: Install Linux toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld zip
+      - name: Install macOS LLVM
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+      - name: Install Windows LLVM
+        if: runner.os == 'Windows'
+        run: choco install llvm -y
+      - uses: ocaml/setup-ocaml@v3
+        if: runner.os != 'Windows'
+        with:
+          ocaml-compiler: "5.3"
+      - uses: ocaml/setup-ocaml@v3
+        if: runner.os == 'Windows'
+        with:
+          ocaml-compiler: "5.3"
+          windows-compiler: msvc
+      - name: Install dune
+        run: opam install dune --yes
+      - name: Build and test native compiler
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          clang --version
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            ld.lld --version
+          fi
+          opam exec -- make
+          opam exec -- sh tests/run.sh
+          opam exec -- sh examples/build.sh
+      - name: Build and test native compiler (MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang --version
+          lld-link --version
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\build.ps1
+      - name: Install pinned Zig for full archives
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          ZIG_VERSION: 0.13.0
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}-${{ matrix.arch }}" in
+            linux-amd64) archive="zig-linux-x86_64-${ZIG_VERSION}.tar.xz" ;;
+            linux-arm64) archive="zig-linux-aarch64-${ZIG_VERSION}.tar.xz" ;;
+            macos-arm64) archive="zig-macos-aarch64-${ZIG_VERSION}.tar.xz" ;;
+            *) echo "unsupported Zig bundle target" >&2; exit 1 ;;
+          esac
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${archive}" -o "$RUNNER_TEMP/$archive"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          extracted="${archive%.tar.xz}"
+          mkdir -p toolchain/zig
+          install -m 0755 "$RUNNER_TEMP/$extracted/zig" toolchain/zig/zig
+          cp "$RUNNER_TEMP/$extracted/LICENSE" toolchain/zig/LICENSE
+          test "$(toolchain/zig/zig version)" = "$ZIG_VERSION"
+      - name: Package Linux or macOS archives
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0755 luacomp "dist/luacomp-${{ matrix.platform }}-${{ matrix.arch }}"
+          if [[ "${{ matrix.platform }}" == linux && "${{ matrix.arch }}" == amd64 ]]; then
+            sh scripts/package.sh dist linux
+          elif [[ "${{ matrix.platform }}" == linux ]]; then
+            sh scripts/package.sh dist linux-arm64
+          else
+            sh scripts/package.sh dist macos
+            sh scripts/package.sh dist macos-arm64
+          fi
+      - name: Install pinned Zig for full archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ZIG_VERSION: 0.13.0
+        run: |
+          $archive = "zig-windows-x86_64-$env:ZIG_VERSION.zip"
+          $download = Join-Path $env:RUNNER_TEMP $archive
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/$archive" -OutFile $download
+          $extract = Join-Path $env:RUNNER_TEMP 'zig-full'
+          Expand-Archive -Path $download -DestinationPath $extract -Force
+          $source = Join-Path $extract "zig-windows-x86_64-$env:ZIG_VERSION"
+          $destination = Join-Path $PWD 'toolchain/zig'
+          New-Item -ItemType Directory -Force $destination | Out-Null
+          Copy-Item (Join-Path $source 'zig.exe') $destination -Force
+          Copy-Item (Join-Path $source 'LICENSE') $destination -Force
+          $version = & (Join-Path $destination 'zig.exe') version
+          if ($version -ne $env:ZIG_VERSION) { throw "Unexpected Zig version: $version" }
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -OutDir dist -Platform windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  github-release:
+    name: Publish research prerelease
+    needs: [validate-release, native]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*"
+          merge-multiple: true
+          path: dist
+      - name: Verify assets and generate checksums
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cd dist
+          test -n "$(find . -maxdepth 1 -type f -print -quit)"
+          tmp="$(mktemp)"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum > "$tmp"
+          mv "$tmp" SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish GitHub prerelease (research)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="luacomp-research prerelease (${TAG}). Experimental/advisor/ML track; not a stable core release."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --prerelease --title "luacomp-research ${VERSION}" --notes "$notes"
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --prerelease --title "luacomp-research ${VERSION}" --notes "$notes" --verify-tag
+          fi

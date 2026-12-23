@@ -13,3 +13,11 @@ notes/
 .venv/
 tools/memory-advisor/layout_packing/out/
 tools/memory-advisor/layout_packing/out_*/
+
+# local/research-only (never commit)
+.err
+.out
+paper/
+tools/memory-advisor/layout_packing/.venv/
+tools/memory-advisor/layout_packing/out_*/
+tools/memory-advisor/layout_packing/out_long_run.log
