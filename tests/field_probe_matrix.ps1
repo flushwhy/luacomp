@@ -3,7 +3,9 @@
   [string]$OutCsv = "",
   [int]$Runs = 3
 )
-$ErrorActionPreference = "Stop"
+# Script checks exit codes explicitly; native stderr (luacomp progress) must not terminate.
+$ErrorActionPreference = "Continue"
+$PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $Luacomp) { $Luacomp = Join-Path $root "luacomp.exe" }
 if (-not (Test-Path $Luacomp)) { throw "luacomp not found: $Luacomp" }
