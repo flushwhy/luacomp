@@ -22,9 +22,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install C toolchain and memory diagnostics
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld valgrind
+        run: bash scripts/apt-install.sh clang lld valgrind
 
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
@@ -75,9 +73,7 @@ jobs:
           head -c 2 zig-arith.exe | od -An -tx1 | grep "4d 5a" > /dev/null
 
       - name: Install clang and lld
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes clang lld
+        run: bash scripts/apt-install.sh clang lld
 
       - name: Verify clang stays the auto default
         run: |
