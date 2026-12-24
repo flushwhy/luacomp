@@ -78,7 +78,7 @@ jobs:
           ref: ${{ needs.validate-release.outputs.commit }}
       - name: Install Linux toolchain
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang lld zip
+        run: bash scripts/apt-install.sh clang lld zip
       - name: Install macOS LLVM
         if: runner.os == 'macOS'
         run: |
@@ -199,8 +199,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          sudo apt-get update
-          sudo apt-get install -y dpkg-dev rpm
+          bash scripts/apt-install.sh dpkg-dev rpm
           bash scripts/package-linux.sh '${{ needs.validate-release.outputs.version }}'
       - name: Smoke-test amd64 Debian install
         run: |
