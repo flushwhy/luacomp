@@ -23,3 +23,5 @@ tools/memory-advisor/layout_packing/out_*/
 tools/memory-advisor/layout_packing/out_long_run.log
 /field_probe_matrix.csv
 /field_probe_long_matrix.csv
+
+/field_probe_long_matrix_macos.csv
